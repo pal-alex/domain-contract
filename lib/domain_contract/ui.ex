@@ -183,8 +183,7 @@ defmodule DomainContract.UI do
 
   @doc "Registers one active addressed participant in the current LiveView process."
   def mount(socket, module, id, kind \\ :component) when kind in [:component, :view, :context] do
-    contract = Info.canonical(module)
-    binding = Context.new(contract, module)
+    binding = Context.new(module, module)
     token()
     candidate = Map.put(participants(), {module, id}, %{contract: binding.consumer, kind: kind})
     prepare_events(candidate)
@@ -199,9 +198,7 @@ defmodule DomainContract.UI do
 
   def dispatch_command(owner, {module, id}, name, payload) do
     with {:ok, ref} <- Runtime.dependency(owner, module),
-         required = DomainContract.Reference.definition(ref),
-         {:ok, message} <- message(required, "commands", name),
-         :ok <- Runtime.validate_type(message["payload"], payload, required["entities"]),
+         :ok <- declared_message(ref, "commands", name),
          {:ok, target} <- Map.fetch(participants(), {module, id}),
          :ok <- SchemaStore.approve(ref["schema"], target.contract["schema"]) do
       send(self(), {__MODULE__, token(), {module, id}, {:command, to_string(name), payload}})
@@ -218,28 +215,17 @@ defmodule DomainContract.UI do
         if module == owner, do: target
       end)
 
-    contract = if emitter, do: Schemas.fetch!(emitter.contract)
-
     with true <- not is_nil(emitter),
-         {:ok, event} <- message(contract, "notifications", name),
-         :ok <- Runtime.validate_type(event["payload"], payload, contract["entities"]) do
-      participants()
-      |> Enum.each(fn {address, target} ->
-        subscriptions =
-          Enum.filter(
-            target.contract["subscriptions"],
-            &(&1["module"] == contract["module"] and &1["name"] == to_string(name))
-          )
-
-        Enum.each(subscriptions, fn subscription ->
-          :ok = event_link(subscription, emitter.contract["schema"], contract)
-
-          send(
-            self(),
-            {__MODULE__, token(), address, {:notification, owner, to_string(name), payload}}
-          )
-        end)
-      end)
+         :ok <- declared_message(emitter.contract, "notifications", name) do
+      for {address, target} <- participants(),
+          subscription <- target.contract["subscriptions"],
+          subscription["module"] == emitter.contract["module"],
+          subscription["name"] == to_string(name) do
+        send(
+          self(),
+          {__MODULE__, token(), address, {:notification, owner, to_string(name), payload}}
+        )
+      end
 
       {:ok, socket}
     else
@@ -306,27 +292,20 @@ defmodule DomainContract.UI do
 
   def receive_message(module, {secret, {:command, name, payload}}, socket) do
     if secret != token(), do: raise(ArgumentError, "untrusted UI contract envelope")
-    contract = Info.canonical(module)
-    {:ok, command} = message(contract, "commands", name)
-    :ok = Runtime.validate_type(command["payload"], payload, contract["entities"])
+    :ok = declared_message(Context.new(module, module).consumer, "commands", name)
     module.handle_command(name, payload, socket)
   end
 
   def receive_message(module, {secret, {:notification, emitter, name, payload}}, socket) do
     if secret != token(), do: raise(ArgumentError, "untrusted UI contract envelope")
-    contract = Info.canonical(module)
+    consumer = Context.new(module, module).consumer
 
-    subscription =
-      Enum.find(
-        contract["subscriptions"],
-        &(&1["module"] == Atom.to_string(emitter) and &1["name"] == name)
-      ) || raise ArgumentError, "undeclared subscription"
+    unless Enum.any?(
+             consumer["subscriptions"],
+             &(&1["module"] == Atom.to_string(emitter) and &1["name"] == name)
+           ),
+           do: raise(ArgumentError, "undeclared subscription")
 
-    required =
-      DomainContract.Reference.definition(subscription, DomainContract.Schemas.index([contract]))
-
-    definition = Enum.find(required["notifications"], &(&1["name"] == subscription["name"]))
-    :ok = Runtime.validate_type(definition["payload"], payload, required["entities"])
     module.handle_notification(emitter, name, payload, socket)
   end
 
@@ -375,10 +354,9 @@ defmodule DomainContract.UI do
         end)
   end
 
-  defp message(contract, key, name) do
-    case Enum.find(contract[key], &(&1["name"] == to_string(name))) do
-      nil -> {:error, {:invalid_contract, :unknown_message}}
-      message -> {:ok, message}
+  defp declared_message(reference, section, name) do
+    with {:ok, names} <- SchemaStore.names(reference["schema"], section) do
+      if to_string(name) in names, do: :ok, else: {:error, {:invalid_contract, :unknown_message}}
     end
   end
 

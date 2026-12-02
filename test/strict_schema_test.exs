@@ -22,6 +22,7 @@ defmodule DomainContract.StrictSchemaTest do
       operation(:unrelated, input_type: :integer, output_type: :integer)
     end
 
+    def call("lookup", %{"id" => -3}, _), do: {:ok, "owner reply"}
     def call("lookup", %{"id" => 0}, _), do: {:error, :missing}
     def call("lookup", %{"id" => -1}, _), do: {:error, :unavailable}
 
@@ -55,6 +56,15 @@ defmodule DomainContract.StrictSchemaTest do
     assert {:error, {:invalid_contract, :invalid_operation}} =
              Runtime.invoke(Consumer, Owner, :unrelated, 1, nil)
 
+    schemas = Schemas.index([consumer, Info.canonical(Owner)])
+    :ok = DomainContract.SchemaStore.replace(self(), schemas)
+    binding = DomainContract.Context.new(Consumer, :trusted)
+
+    for entry <- [&DomainContract.invoke/4, &DomainContract.invoke_external/4] do
+      assert {:error, {:invalid_contract, :invalid_operation}} =
+               entry.(binding, Owner, :unrelated, 1)
+    end
+
     replacement =
       Owner.__contract__()
       |> Map.update!("operations", &Enum.reject(&1, fn op -> op["name"] == "unrelated" end))
@@ -63,7 +73,10 @@ defmodule DomainContract.StrictSchemaTest do
   end
 
   test "key representation is strict at every nesting level and remains unchanged" do
-    assert {:error, _} = Consumer.lookup(%{id: 2})
+    assert_raise FunctionClauseError, fn -> Consumer.lookup(%{id: 2}) end
+
+    assert {:failure, {:invalid_contract, _}} =
+             Runtime.dispatch(Consumer, Owner, :lookup, %{id: 2}, nil)
 
     assert :ok =
              Runtime.validate_type(%{items: {:list, %{"id" => :integer}}}, %{
@@ -81,15 +94,17 @@ defmodule DomainContract.StrictSchemaTest do
   end
 
   test "delivery failures are distinct from the owner's declared business errors" do
-    assert {:error, {:invalid_contract, ["lookup", :error]}} = Consumer.lookup(%{"id" => -1})
+    assert Consumer.lookup(%{"id" => -1}) == {:error, :unavailable}
     assert {:error, {:unavailable, Owner}} = Consumer.lookup(%{"id" => -2})
   end
 
-  test "transport adapters distinguish declared errors, invalid errors and admission failures" do
+  test "transport preserves owner errors independently of their declaration" do
     assert Runtime.dispatch(Consumer, Owner, :lookup, %{"id" => 0}, nil) == {:error, :missing}
 
+    assert Runtime.dispatch(Consumer, Owner, :lookup, %{"id" => -3}, nil) == {:ok, "owner reply"}
+
     assert Runtime.dispatch(Consumer, Owner, :lookup, %{"id" => -1}, nil) ==
-             {:failure, {:invalid_contract, ["lookup", :error]}}
+             {:error, :unavailable}
 
     assert Runtime.dispatch(Consumer, Owner, :lookup, %{"id" => -2}, nil) ==
              {:failure, {:unavailable, Owner}}

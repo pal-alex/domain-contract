@@ -254,6 +254,13 @@ defmodule DomainContract.Architecture.Checker do
         details = reference |> Map.delete(:operation_call) |> Map.put(:owner, owners[module])
 
         case reference do
+          %{context_dependency: target} ->
+            policy = lexical_policy(module, beam, policies, owners[module])
+
+            if policy && Atom.to_string(target) in policy.dependencies,
+              do: [],
+              else: [diagnostic(module, beam.file, :undeclared_contract_dependency, details)]
+
           %{contract: target, operation: operation, input: input} ->
             contract_reference(
               module,
@@ -389,67 +396,24 @@ defmodule DomainContract.Architecture.Checker do
     details = Map.put(details, :operation, to_string(operation))
 
     if Enum.any?(schema["operations"], &(&1["name"] == to_string(operation))) do
-      case literal(input) do
-        {:ok, value} ->
-          case DomainContract.Runtime.input(schema, operation, value) do
-            :ok ->
-              []
-
-            {:error, error} ->
-              [
-                diagnostic(
-                  module,
-                  beam.file,
-                  :invalid_contract_input,
-                  Map.put(details, :error, error)
-                )
-              ]
-          end
-
-        :dynamic ->
+      case DomainContract.Owned.check_literal_input(schema, operation, input) do
+        :ok ->
           []
+
+        {:error, error} ->
+          [
+            diagnostic(
+              module,
+              beam.file,
+              :invalid_contract_input,
+              Map.put(details, :error, error)
+            )
+          ]
       end
     else
       [diagnostic(module, beam.file, :unknown_contract_operation, details)]
     end
   end
-
-  # Decode data only; checking a build must never evaluate application code.
-  defp literal({:%{}, _, fields}) do
-    case literal(fields) do
-      {:ok, fields} -> {:ok, Map.new(fields)}
-      :dynamic -> :dynamic
-    end
-  end
-
-  defp literal({:{}, _, fields}) do
-    case literal(fields) do
-      {:ok, fields} -> {:ok, List.to_tuple(fields)}
-      :dynamic -> :dynamic
-    end
-  end
-
-  defp literal({left, right}) do
-    with {:ok, left} <- literal(left), {:ok, right} <- literal(right), do: {:ok, {left, right}}
-  end
-
-  defp literal(list) when is_list(list) do
-    Enum.reduce_while(list, {:ok, []}, fn item, {:ok, values} ->
-      case literal(item) do
-        {:ok, value} -> {:cont, {:ok, [value | values]}}
-        :dynamic -> {:halt, :dynamic}
-      end
-    end)
-    |> case do
-      {:ok, values} -> {:ok, Enum.reverse(values)}
-      :dynamic -> :dynamic
-    end
-  end
-
-  defp literal(value) when is_atom(value) or is_binary(value) or is_number(value),
-    do: {:ok, value}
-
-  defp literal(_), do: :dynamic
 
   # Only Phoenix function component entries cross owners directly. Domain and UI
   # message callbacks are invoked by their validating runtime, never by consumers.

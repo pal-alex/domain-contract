@@ -38,8 +38,8 @@ defmodule MyApp.Checkout do
 end
 ```
 
-Calls validate declared dependencies, operation inputs, successful outputs and
-application errors. Declare `error_type` for every expected failure; its default
+The compiler checks literal inputs at `DomainContract.call/3` and `call!/3` sites
+against the consumer's captured operation. Calls enforce declared dependencies and operation permissions. External entries validate incoming inputs and forward the provider's outcome. Declare `error_type` for every expected failure; its default
 `:never` means the operation cannot return an application error. Framework invocation
 failures remain separate from the provider error schema. An entry adapter raises
 `DomainContract.InvocationError` when delivery or owner-context admission fails;
@@ -228,18 +228,16 @@ installed consumer remain part of that composition.
 
 Hot replacement keeps one active provider per public module. An existing scope's
 next call can reach the new compatible implementation. An already running call is
-not restarted or replayed. Captured contexts keep their original declarations and
-never acquire additional dependencies from updated code. If their required schemas
-are no longer available, invocation returns `{:error, {:invalid_contract,
-:expired_context}}`; successful continuation across arbitrary updates is not promised.
-Each invocation selects its dependency, operation and entity index once for both
-input and output. `__contract_entry__/0` captures the schema and local `call/3`
-from one code generation, preventing a concurrent update from redirecting checked
-input to incompatible code. Bound calls approve compatible installed schema pairs
-with `SchemaStore.approve/2`, caching the result for their installation lifetime.
-Plain local calls validate selected requirements against the captured provider;
-identical schemas need no structural comparison or store.
-`Context` contains consumer, trusted caller and required schema references only.
+not restarted or replayed. Captured contexts keep their original operation grants.
+Internal calls dispatch to the installed provider using those grants across upgrades.
+Changing or retiring a schema does not revoke a granted internal operation.
+For cross-owner calls, declare the provider and allowed operations with
+`consumes(Provider, only: [:operation])` and use `DomainContract.call/3`.
+Use `invoke/4` for an explicitly captured caller context. Both paths enforce
+the caller's declared operations and pass input and result terms through unchanged.
+External adapters use `invoke_external/4` or `Runtime.dispatch/5` with an
+authenticated context to validate incoming requests. Reply and business-error schemas guide implementation and tests.
+`Context` captures the consumer, trusted caller, schema references and permitted operation names.
 Platform execution IDs, authorization grants and storage belong to the embedding
 context. `Info.declaration/3` creates trusted synthetic declarations;
 `Info.binding/1` projects canonical requirements. Already validated adapters may
@@ -275,12 +273,10 @@ entry points, not cross-owner domain APIs.
 
 The checker reads BEAM debug AST without starting the application. Aliases,
 delegates, captures, literal `apply` and struct references are checked after
-expansion. Literal operation inputs are checked against the declared schema;
-computed inputs and outputs are validated at runtime. Missing debug info and
-unresolved native dynamic dispatch fail, including in consumer-only declarations.
-`invoke/4` can address a dynamic operation through a trusted captured context;
-its requirements, input and results are always validated at runtime. Literal
-addresses also receive the static dependency and input checks.
+expansion. The checker validates literal operation inputs and reports missing
+dependencies, unknown literal operations and direct references to foreign callbacks.
+Missing debug info and unresolved native dynamic dispatch fail. For computed
+addresses the runtime restricts delivery to the captured caller's declarations.
 Transport adapters use `Runtime.dispatch/5` to retain `{:failure, reason}` for
 admission, validation and delivery failures, separately from the owner's typed
 `{:error, reason}`. Ordinary `call` and `invoke` retain their two-result API. `--strict` additionally requires every module

@@ -4,12 +4,14 @@ defmodule DomainContract do
   compiled requirements. Descriptions are review obligations, not semantic proofs.
   Calls use lexical ownership and a scoped trusted runtime binding when provided.
   """
+  @live_view_available :code.where_is_file(~c"phoenix_live_view.app") != :non_existing
+
   use Boundary,
     top_level?: true,
     type: :strict,
     deps:
       [Spark, Jason, Mix] ++
-        if(Code.ensure_loaded?(Phoenix.LiveView),
+        if(@live_view_available,
           do: [Phoenix.Component, Phoenix.LiveView],
           else: []
         ),
@@ -42,6 +44,12 @@ defmodule DomainContract do
     ]
 
   use Spark.Dsl, default_extensions: [extensions: [DomainContract.Dsl]]
+
+  # Umbrella apps share a build directory but can resolve different optional dependencies.
+  @doc false
+  def __mix_recompile__? do
+    @live_view_available != (:code.where_is_file(~c"phoenix_live_view.app") != :non_existing)
+  end
 
   defmacro __using__(options) do
     {entry, options} = Keyword.pop(options, :entry)
@@ -82,6 +90,10 @@ defmodule DomainContract do
     {:when, meta, [contract_call_head(head), guard]}
   end
 
+  defp contract_call_head({{:unquote, _, [name]}, meta, args}) when is_atom(name) do
+    contract_call_head({name, meta, args})
+  end
+
   defp contract_call_head({name, meta, args})
        when is_atom(name) and is_list(args) and length(args) <= 2 do
     if Enum.any?(args, &match?({:\\, _, _}, &1)) do
@@ -113,15 +125,34 @@ defmodule DomainContract do
   @doc "Calls a declared public module using lexical ownership and the current context."
   defmacro call(target, operation, input) do
     owner = DomainContract.Owned.owner(__CALLER__)
-    DomainContract.Owned.record(__CALLER__, target, :operations, operation)
+
+    checked? =
+      Module.has_attribute?(__CALLER__.module, :domain_contract_owner) or
+        Module.has_attribute?(__CALLER__.module, :domain_contract_declared)
+
+    edge = DomainContract.Owned.record(__CALLER__, target, :operations, operation, input)
+    # Older entries pass the original lexical owner to their Runtime.
+    caller =
+      if checked? and edge == :recorded do
+        quote do
+          case context do
+            %{domain_contract: %{compiled_owner: unquote(owner)}} -> {:compiled, unquote(owner)}
+            _ -> unquote(owner)
+          end
+        end
+      else
+        owner
+      end
 
     quote do
+      context = DomainContract.Context.current()
+
       DomainContract.Runtime.invoke(
-        unquote(owner),
+        unquote(caller),
         unquote(target),
         unquote(operation),
         unquote(input),
-        DomainContract.Context.current()
+        context
       )
     end
   end
@@ -139,6 +170,14 @@ defmodule DomainContract do
   @doc "Explicit trusted-context form for runtimes with captured execution contexts."
   def invoke(context, target, operation, input) do
     DomainContract.Runtime.invoke(:context, target, operation, input, context)
+  end
+
+  @doc "Validates incoming input using the external caller’s selected contract."
+  def invoke_external(context, target, operation, input) do
+    case DomainContract.Runtime.dispatch(:context, target, operation, input, context) do
+      {:failure, reason} -> {:error, reason}
+      result -> result
+    end
   end
 
   @doc "Binds a trusted context for this process and restores the previous binding, including on errors."

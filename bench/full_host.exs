@@ -1,3 +1,4 @@
+Mix.start()
 Application.load(:midva_sdk)
 
 for path <- :code.get_path(),
@@ -83,8 +84,12 @@ bootstrap =
 
 Application.put_env(:midva_host, :managed, false)
 Application.put_env(:midva_host, :ticking, false)
-Application.put_env(:midva_host, :storage_adapter, MidvaHost.TestStore)
-Application.put_env(:midva_host, :core_bridge, MidvaHost.TestStore)
+
+Application.put_env(:midva_host, :storage_adapter, fn plugin, op, input ->
+  MidvaHost.Storage.Provider.request(MidvaHost.Storage.Provider, plugin, op, input)
+end)
+
+Application.put_env(:midva_host, :core_bridge, &MidvaHost.TestStore.request/2)
 Application.put_env(:midva_host, :core_user_id, 1)
 Application.put_env(:midva_host, :storage_path, Path.join(directory, "documents.sqlite3"))
 
@@ -94,7 +99,7 @@ Application.put_env(:midva_host, :extra_children, [
 ])
 
 :ok = MidvaHost.Bootstrap.commit(%{bootstrap: bootstrap, artifacts: artifacts})
-bootstrap = Application.fetch_env!(:midva_host, :bootstrap)
+bootstrap = MidvaHost.Bootstrap.current()
 :erlang.garbage_collect(self())
 {:ok, _} = Application.ensure_all_started(:midva_host)
 
@@ -146,8 +151,7 @@ metrics =
     packages: package_count,
     plugins: map_size(plugins),
     cold_ms: cold_ms,
-    bootstrap_json_bytes:
-      byte_size(Jason.encode!(Application.fetch_env!(:midva_host, :bootstrap))),
+    bootstrap_json_bytes: byte_size(Jason.encode!(MidvaHost.Bootstrap.current())),
     terms: GenServer.call(MidvaHost.Runtime, :resource_sizes),
     vm_memory_bytes: :erlang.memory(:total)
   })
@@ -172,14 +176,64 @@ if candidate_path = System.get_env("CONTRACT_UPDATE_ARTIFACT") do
 
   {hot_us, result} =
     :timer.tc(fn ->
-      MidvaHost.Deployment.activate(next, "bench",
-        artifact_directory: directory,
-        fetch: fn _, _ -> {:ok, File.read!(candidate_path)} end
-      )
+      alias MidvaHost.Deployment.Installation
+      :ok = Installation.ensure_started()
+      cache = Path.join(directory, "artifacts")
+      File.mkdir_p!(cache)
+
+      Enum.each(artifacts, fn {digest, path} ->
+        File.ln!(path, Path.join(cache, digest <> ".midva"))
+      end)
+
+      File.cp!(candidate_path, Path.join(cache, replacement["digest"] <> ".midva"))
+      {:ok, admission} = Installation.command(%{"phase" => "recovery"})
+
+      {:ok, _} =
+        Installation.command(%{
+          "phase" => "begin_verification",
+          "candidate_id" => "update",
+          "admission" => admission
+        })
+
+      {:ok, _} =
+        Installation.command(%{
+          "phase" => "prepare",
+          "id" => "update",
+          "expected_snapshot_id" => "bench",
+          "bootstrap" => next,
+          "admission" => admission
+        })
+
+      await = fn await, phase, deadline ->
+        {:ok, status} = Installation.command(%{"phase" => "status", "id" => "update"})
+
+        cond do
+          status["state"] == phase ->
+            :ok
+
+          status["state"] in ["rejected", "partial"] ->
+            raise inspect({status["state"], status["error"]})
+
+          System.monotonic_time(:millisecond) >= deadline ->
+            raise inspect(
+                    Map.take(status, ~w(state runner_state host_prepared host_installed error))
+                  )
+
+          true ->
+            Process.sleep(250)
+            await.(await, phase, deadline)
+        end
+      end
+
+      :ok = await.(await, "prepared", System.monotonic_time(:millisecond) + 60_000)
+      {:ok, _} = Installation.command(%{"phase" => "install", "id" => "update"})
+      :ok = await.(await, "installed", System.monotonic_time(:millisecond) + 60_000)
     end)
 
   metrics =
-    Map.merge(metrics, %{
+    metrics
+    |> Map.merge(rss.())
+    |> Map.merge(%{
       hot_ms: hot_us / 1000,
       update: inspect(result),
       same_host: runtime == Process.whereis(MidvaHost.Runtime),
@@ -207,7 +261,7 @@ if phase == "after" and System.get_env("CONTRACT_SERIES") do
     for revision <- 1..6 do
       artifact = if rem(revision, 2) == 1, do: preferences["path"], else: replacement
       {:ok, header} = MidvaSDK.Package.inspect_artifact(artifact, "server", %{})
-      current = Application.fetch_env!(:midva_host, :bootstrap)
+      current = MidvaHost.Bootstrap.current()
       expected = current["snapshot"]["id"]
 
       next =

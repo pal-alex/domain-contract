@@ -11,7 +11,7 @@ defmodule DomainContract.Context do
   and durable execution remain responsibilities of the adapter.
   """
   @enforce_keys [:consumer, :caller]
-  defstruct [:consumer, :caller, schemas: []]
+  defstruct [:consumer, :caller, :compiled_owner, schemas: [], operations: %{}]
 
   @type t :: %__MODULE__{
           consumer: module() | map(),
@@ -20,6 +20,15 @@ defmodule DomainContract.Context do
 
   @key {__MODULE__, :binding}
   def current, do: Process.get(@key)
+
+  @doc false
+  def entry(consumer, implementation) do
+    fn operation, input, context ->
+      enter(consumer, context, fn owner_context ->
+        implementation.(operation, input, owner_context)
+      end)
+    end
+  end
 
   @doc false
   def enter(_consumer, nil, function), do: function.(nil)
@@ -58,16 +67,25 @@ defmodule DomainContract.Context do
   def fetch(%__MODULE__{consumer: %{"format_version" => version}}) when version != 9,
     do: {:error, {:invalid_contract, :format_version}}
 
-  def fetch(%__MODULE__{} = context) do
-    if Enum.all?(context.schemas, &DomainContract.SchemaStore.available?/1),
-      do: {:ok, context},
-      else: {:error, {:invalid_contract, :expired_context}}
-  end
+  def fetch(%__MODULE__{} = context), do: {:ok, context}
 
   def fetch(%{domain_contract: %__MODULE__{} = context}), do: fetch(context)
   def fetch(_), do: {:error, {:invalid_contract, :context}}
 
   @doc "Captures a validated consumer without retaining schemas. The trusted installer owns their lifetime."
+  def new(module, caller) when is_atom(module) and not is_nil(caller) do
+    if Code.ensure_loaded?(module) and function_exported?(module, :__contract_routes__, 0) do
+      operations =
+        Map.new(module.__contract_routes__(), fn {_provider, {names, required, _compiled}} ->
+          {required, names}
+        end)
+
+      captured(module.__contract_binding__(), caller, operations)
+    else
+      new(DomainContract.Info.canonical(module), caller)
+    end
+  end
+
   def new(consumer, caller) when not is_nil(caller) do
     consumer = DomainContract.Info.canonical(consumer)
 
@@ -81,7 +99,7 @@ defmodule DomainContract.Context do
       {:error, reason} -> raise ArgumentError, "invalid consumer contract: #{inspect(reason)}"
     end
 
-    captured(DomainContract.Info.binding(consumer), caller)
+    captured(DomainContract.Info.binding(consumer), caller, operation_grants(consumer))
   end
 
   @doc "Creates a trusted boundary consumer for a selected entry, without deriving nested rights."
@@ -98,14 +116,44 @@ defmodule DomainContract.Context do
   end
 
   @doc "Binds already checked compact requirements without rebuilding or retaining schemas."
-  def captured(consumer, caller) when is_map(consumer) and not is_nil(caller) do
+  def captured(consumer, caller), do: captured(consumer, caller, operation_grants(consumer))
+
+  @doc false
+  def captured(consumer, caller, operations) when is_map(consumer) and not is_nil(caller) do
     %__MODULE__{
       consumer: consumer,
       caller: caller,
+      operations: operations,
       schemas:
         ((consumer["consumes"] || []) ++ (consumer["subscriptions"] || []))
         |> Enum.map(& &1["schema"])
         |> Enum.uniq()
     }
+  end
+
+  @doc "Captures operation names from the original requirements of a checked installation."
+  def operation_grants(%{"operations" => _} = owner) do
+    schemas = DomainContract.Schemas.index([owner])
+
+    Map.new(owner["consumes"] || [], fn ref ->
+      schema = Map.fetch!(schemas, ref["schema"])
+      {ref["schema"], Enum.map(schema["operations"], & &1["name"])}
+    end)
+  end
+
+  def operation_grants(consumer) do
+    for ref <- consumer["consumes"] || [],
+        id = ref["schema"],
+        {:ok, names} <- [DomainContract.SchemaStore.names(id, "operations")],
+        into: %{},
+        do: {id, names}
+  end
+
+  @doc false
+  def allowed_operations(context, id) do
+    case Map.fetch(Map.get(context, :operations, %{}), id) do
+      {:ok, names} -> {:ok, names}
+      :error -> DomainContract.SchemaStore.original_operations(id)
+    end
   end
 end

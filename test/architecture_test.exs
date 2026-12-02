@@ -45,6 +45,7 @@ defmodule DomainContract.ArchitectureTest do
           "Stock.call(\"fetch\", id, nil)",
           "apply(Stock, :call, [\"fetch\", id, nil])",
           "&Stock.call/3",
+          "Stock.__contract_entry__()",
           "Stock.Helper.fetch(id)",
           "&Stock.Helper.fetch/1",
           "Stock.Record.__struct__()"
@@ -225,18 +226,32 @@ defmodule DomainContract.ArchitectureTest do
     assert [%{caller: {:call, 3}}] = reasons(errors(), :dynamic_dispatch)
   end
 
-  test "literal input and operation mistakes are detected", ctx do
-    compile!(
-      ctx,
-      String.replace(
-        source(),
-        "DomainContract.call(Stock, :fetch, id)",
-        "{DomainContract.invoke(nil, Stock, :missing, id), DomainContract.invoke(nil, Stock, :fetch, :bad)}"
-      )
-    )
+  test "explicit internal and external calls preserve dependency and operation checks", ctx do
+    for entry <- [:invoke, :invoke_external] do
+      text =
+        String.replace(
+          source(),
+          "DomainContract.call(Stock, :fetch, id)",
+          "{DomainContract.#{entry}(nil, Stock, :missing, id), DomainContract.#{entry}(nil, Stock, :fetch, :bad)}"
+        )
 
-    assert [%{operation: "missing"}] = reasons(errors(), :unknown_contract_operation)
-    assert [%{operation: "fetch"}] = reasons(errors(), :invalid_contract_input)
+      compile!(ctx, text)
+      assert [%{operation: "missing"}] = reasons(errors(), :unknown_contract_operation)
+      assert [%{operation: "fetch"}] = reasons(errors(), :invalid_contract_input)
+      unload(ctx)
+
+      undeclared =
+        source()
+        |> String.replace("consumes(Stock, only: [:fetch])", "")
+        |> String.replace(
+          "DomainContract.call(Stock, :fetch, id)",
+          "{DomainContract.#{entry}(nil, Stock, :fetch, id), DomainContract.#{entry}(nil, Stock, id, id)}"
+        )
+
+      compile!(ctx, undeclared)
+      assert length(reasons(errors(), :undeclared_contract_dependency)) == 2
+      unload(ctx)
+    end
   end
 
   test "owned helpers inherit dependencies without publishing their functions", ctx do

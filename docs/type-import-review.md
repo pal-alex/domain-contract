@@ -1,11 +1,6 @@
 # Task 215: selective entity imports and library review
 
 Reviewed base: `8a12cea32006a2749724737104e31d3c896d24e5`.
-This review records the format 8 implementation before DomainContract 2.0.
-The current README supersedes its API examples: operation fragments, open types,
-native exports and gateways have been removed; metadata resolution now reads persisted
-attributes for compiled in-memory owners, and executable schemas use format 9.
-
 Scope: all 43 Elixir source files under `lib/`, plus the build, tests and README.
 This is a static library review, with executable checks for the import facility.
 The proposals below are follow-up work, not additional public API changes in this task.

@@ -99,12 +99,34 @@ defmodule DomainContract.SchemaLifecycleTest do
     :ok
   end
 
+  test "a prepared schema survives worker handoff and a failed replacement keeps the active lease" do
+    holder = {self(), :test_installation}
+    schema = Info.canonical(Owner) |> Map.put("module", "Elixir.PreparedSchemaHandoff")
+    id = Schemas.id(schema)
+
+    Task.async(fn ->
+      :ok = SchemaStore.retain(self(), Schemas.index([schema]))
+      :ok = SchemaStore.replace_ids(holder, [id])
+      :ok = SchemaStore.release(self())
+    end)
+    |> Task.await()
+
+    assert SchemaStore.available?(id)
+
+    assert {:error, {:invalid_contract, :expired_context}} =
+             SchemaStore.replace_ids(holder, ["missing"])
+
+    assert SchemaStore.available?(id)
+    assert :ok = SchemaStore.release(holder)
+    refute SchemaStore.available?(id)
+  end
+
   test "a plain optional dependency can be absent without losing its captured schema" do
     :code.soft_purge(OptionalOwner)
     :code.delete(OptionalOwner)
     :code.soft_purge(OptionalOwner)
     assert {:error, {:unavailable, OptionalOwner}} = OptionalConsumer.echo("ok")
-    assert {:error, {:invalid_contract, _}} = OptionalConsumer.echo(42)
+    assert {:error, {:unavailable, OptionalOwner}} = OptionalConsumer.echo(42)
   end
 
   test "1, 10 and 50 consumers have compact references to one shared revision" do
@@ -174,8 +196,81 @@ defmodule DomainContract.SchemaLifecycleTest do
     assert {:ok, update} = Upgrade.prepare([owner, caller], [broken, changed])
     :ok = SchemaStore.replace(self(), update.schemas)
 
-    assert {:error, {:invalid_contract, :expired_context}} =
-             DomainContract.invoke(binding, Owner, :echo, %{description: "ok"})
+    assert {:ok, "ok"} = DomainContract.invoke(binding, Owner, :echo, %{description: "ok"})
+  end
+
+  test "retiring a capture-only projection keeps the pre-admitted call without granting list" do
+    module = Module.concat(__MODULE__, CaptureAndList)
+
+    load = fn version ->
+      Code.compile_string("""
+      defmodule #{inspect(module)} do
+        use DomainContract
+        contract do
+          version(#{version})
+          responsibility("Provides the same capture contract across installations.")
+          operation(:capture, input_type: :string, output_type: :string)
+          operation(:list, input_type: :string, output_type: :string)
+        end
+        def call("capture", _, _), do: {:ok, "v#{version}"}
+        def call("list", _, _), do: {:ok, "list"}
+      end
+      """)
+    end
+
+    compiler = Code.compiler_options(ignore_module_conflict: true)
+
+    try do
+      load.(1)
+      provider = Info.canonical(module)
+
+      capture =
+        provider
+        |> Schemas.select(["capture"])
+        |> update_in(["operations", Access.at(0)], &Map.put(&1, "input_type", ["enum", ["ok"]]))
+
+      reference = Schemas.reference(capture)
+      :ok = SchemaStore.replace(self(), Schemas.index([provider, capture]))
+      context = Context.for_entry(reference, :running_publication)
+      :ok = SchemaStore.replace(self(), Schemas.index([provider]))
+      refute SchemaStore.available?(reference["schema"])
+
+      assert {:ok, "v1"} = DomainContract.invoke(context, module, :capture, "ok")
+      assert {:ok, "v1"} = DomainContract.invoke_external(context, module, :capture, "ok")
+
+      assert {:error, {:invalid_contract, :invalid_operation}} =
+               DomainContract.invoke_external(context, module, :list, "ok")
+
+      assert {:error,
+              {:invalid_contract,
+               %{"path" => ["capture", "input"], "expected" => ["enum", ["ok"]]}}} =
+               DomainContract.invoke_external(context, module, :capture, "outside original grant")
+
+      # Model a VM already running when the new grant representation is installed.
+      legacy = Map.delete(context, :operations)
+      :sys.replace_state(SchemaStore, &Map.delete(&1, :legacy_operations))
+
+      for version <- [2, 3] do
+        :code.soft_purge(module)
+        load.(version)
+        replacement = Info.canonical(module)
+        assert :ok = DomainContract.Compatibility.satisfies(replacement, capture)
+        :ok = SchemaStore.replace(self(), Schemas.index([replacement]))
+
+        for caller <- [context, legacy] do
+          assert {:ok, result} = DomainContract.invoke(caller, module, :capture, "ok")
+          assert result == "v#{version}"
+
+          assert {:error, {:invalid_contract, :invalid_operation}} =
+                   DomainContract.invoke(caller, module, :list, "ok")
+        end
+      end
+    after
+      Code.compiler_options(compiler)
+      :code.purge(module)
+      :code.delete(module)
+      :code.purge(module)
+    end
   end
 
   test "an existing scope calls new compatible provider code after hot reload" do
@@ -281,7 +376,7 @@ defmodule DomainContract.SchemaLifecycleTest do
     assert SchemaStore.stats() == baseline
   end
 
-  test "plain local calls validate inline schemas without runtime registration or hashing" do
+  test "plain local calls use compiled operation names without schema validation or hashing" do
     tracked = [{SchemaStore, :retain, 2}, {Schemas, :index, 1}, {Reference, :digest, 1}]
     Enum.each(tracked, &:erlang.trace_pattern(&1, true, [:local, :call_count]))
 
@@ -291,8 +386,8 @@ defmodule DomainContract.SchemaLifecycleTest do
         assert {:ok, "ok"} = SelfConsumer.local_echo("ok")
       end
 
-      assert {:error, {:invalid_contract, _}} = Consumer.local_echo(42)
-      assert {:error, {:invalid_contract, _}} = SelfConsumer.local_echo(42)
+      assert {:ok, 42} = Consumer.local_echo(42)
+      assert {:ok, 42} = SelfConsumer.local_echo(42)
       for mfa <- tracked, do: assert({:call_count, 0} == :erlang.trace_info(mfa, :call_count))
     after
       Enum.each(tracked, &:erlang.trace_pattern(&1, false, [:local, :call_count]))
@@ -350,12 +445,13 @@ defmodule DomainContract.SchemaLifecycleTest do
     Context.bind(binding, fn ->
       :ok = SchemaStore.release(self())
 
+      assert {:ok, "ok"} = DomainContract.invoke(binding, Owner, :echo, %{description: "ok"})
+
       assert {:error, {:invalid_contract, :expired_context}} =
-               DomainContract.invoke(binding, Owner, :echo, %{description: "ok"})
+               DomainContract.invoke_external(binding, Owner, :echo, %{description: "ok"})
     end)
 
-    assert {:error, {:invalid_contract, :expired_context}} =
-             Context.bind(binding, fn -> flunk("expired scope") end)
+    assert Context.bind(binding, fn -> Context.current() end) == binding
 
     assert SchemaStore.stats().holders == baseline.holders - 1
   end

@@ -19,7 +19,7 @@ defmodule DomainContract.Owned do
       else: Module.get_attribute(env.module, :domain_contract_owner) || env.module
   end
 
-  def record(env, target, surface, name) do
+  def record(env, target, surface, name, input \\ nil) do
     target = Macro.expand(target, env)
     name = Macro.expand(name, env)
 
@@ -27,13 +27,15 @@ defmodule DomainContract.Owned do
       Module.put_attribute(
         env.module,
         :domain_contract_calls,
-        {target, to_string(surface), to_string(name), env.line}
+        {target, to_string(surface), to_string(name), input, env.line}
       )
+
+      :recorded
     end
   end
 
   def validate(env, artifact) do
-    for {target, surface, name, line} <-
+    for {target, surface, name, input, line} <-
           Module.get_attribute(env.module, :domain_contract_calls) || [] do
       provider =
         if Atom.to_string(target) == artifact["module"] and surface == "notifications" do
@@ -62,10 +64,69 @@ defmodule DomainContract.Owned do
             line: line,
             description: "undeclared #{surface} #{inspect(target)}.#{name}"
           )
+
+      if surface == "operations" do
+        case check_literal_input(provider, name, input) do
+          :ok ->
+            :ok
+
+          {:error, reason} ->
+            raise CompileError,
+              file: env.file,
+              line: line,
+              description:
+                "invalid literal input for #{inspect(target)}.#{name}: #{inspect(reason)}"
+        end
+      end
     end
 
     :ok
   end
+
+  @doc false
+  def check_literal_input(schema, operation, ast) do
+    case literal(ast) do
+      {:ok, value} -> DomainContract.Runtime.input(schema, operation, value)
+      :dynamic -> :ok
+    end
+  end
+
+  # Decode data only; checking a build must never evaluate application code.
+  defp literal({:%{}, _, fields}) do
+    case literal(fields) do
+      {:ok, fields} -> {:ok, Map.new(fields)}
+      :dynamic -> :dynamic
+    end
+  end
+
+  defp literal({:{}, _, fields}) do
+    case literal(fields) do
+      {:ok, fields} -> {:ok, List.to_tuple(fields)}
+      :dynamic -> :dynamic
+    end
+  end
+
+  defp literal({left, right}) do
+    with {:ok, left} <- literal(left), {:ok, right} <- literal(right), do: {:ok, {left, right}}
+  end
+
+  defp literal(list) when is_list(list) do
+    Enum.reduce_while(list, {:ok, []}, fn item, {:ok, values} ->
+      case literal(item) do
+        {:ok, value} -> {:cont, {:ok, [value | values]}}
+        :dynamic -> {:halt, :dynamic}
+      end
+    end)
+    |> case do
+      {:ok, values} -> {:ok, Enum.reverse(values)}
+      :dynamic -> :dynamic
+    end
+  end
+
+  defp literal(value) when is_atom(value) or is_binary(value) or is_number(value),
+    do: {:ok, value}
+
+  defp literal(_), do: :dynamic
 
   defmacro __before_compile__(env) do
     owner = Module.get_attribute(env.module, :domain_contract_owner)

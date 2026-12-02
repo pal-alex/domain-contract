@@ -6,6 +6,8 @@ defmodule DomainContract.Architecture.Beam do
   @internals %{
     DomainContract.Compiler => [
       __contract__: 0,
+      __contract_routes__: 0,
+      __contract_binding__: 0,
       __contract_entry__: 0,
       __domain_contracts__: 0,
       __domain_contract_operations__: 0
@@ -253,9 +255,10 @@ defmodule DomainContract.Architecture.Beam do
   # validation cannot see it. The expanded AST still carries its actual target
   # and operation, including aliases and imported invoke/4 calls.
   defp walk(
-         {{:., _, [DomainContract, :invoke]}, meta, [context, target, operation, input]} = node,
+         {{:., _, [DomainContract, fun]}, meta, [context, target, operation, input]} = node,
          refs
-       ) do
+       )
+       when fun in [:invoke, :invoke_external] do
     walk(
       [context, target, operation, input],
       context_contract(target, operation, input, meta, refs, node)
@@ -297,7 +300,8 @@ defmodule DomainContract.Architecture.Beam do
           [ref | rest] = refs
           [Map.put(ref, :operation_call, {operation, input}) | rest]
 
-        {DomainContract, :invoke, [_context, target, operation, input]} ->
+        {DomainContract, fun, [_context, target, operation, input]}
+        when fun in [:invoke, :invoke_external] ->
           context_contract(target, operation, input, meta, refs, node)
 
         {DomainContract.Runtime, :dispatch, [_owner, target, operation, input, _context]} ->
@@ -391,12 +395,17 @@ defmodule DomainContract.Architecture.Beam do
   defp literal_list?(_), do: false
 
   # Explicit runtime contexts carry captured requirements. Dynamic addresses still
-  # pass admission and input/result validation; they never invoke native callbacks.
+  # remain restricted to the captured dependency and operation names.
   # Literal addresses remain statically checked against lexical requirements.
   defp context_contract(target, operation, input, meta, refs, node)
        when is_atom(target) and not is_nil(target) and
               (is_binary(operation) or (is_atom(operation) and not is_nil(operation))),
        do: contract(target, operation, input, meta, refs, node)
+
+  defp context_contract(target, _operation, _input, meta, refs, node)
+       when is_atom(target) and not is_nil(target) do
+    [%{context_dependency: target, line: meta[:line], dispatch: Macro.to_string(node)} | refs]
+  end
 
   defp context_contract(_target, _operation, _input, _meta, refs, _node), do: refs
 

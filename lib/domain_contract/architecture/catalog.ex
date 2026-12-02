@@ -11,6 +11,7 @@ defmodule DomainContract.Architecture.Catalog do
         Enum.flat_map(refs, fn
           %{target: {module, _, _}} -> [module]
           %{contract: module} -> [module]
+          %{context_dependency: module} -> [module]
           _ -> []
         end)
       end)

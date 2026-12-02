@@ -41,12 +41,18 @@ defmodule DomainContract.Verifiers.Compile do
       if module == owner.module, do: public, else: Reference.resolve(module)
     end
 
+    {consumes, revisions} =
+      Enum.map_reduce(owner.consumes, %{}, fn ref, revisions ->
+        provider = resolve.(ref.module)
+        selected = DomainContract.Schemas.select(provider, ref.only)
+
+        {%{ref | definition: selected},
+         Map.put(revisions, Atom.to_string(ref.module), DomainContract.Schemas.id(provider))}
+      end)
+
     owner = %{
       owner
-      | consumes:
-          Enum.map(owner.consumes, fn ref ->
-            %{ref | definition: DomainContract.Schemas.select(resolve.(ref.module), ref.only)}
-          end),
+      | consumes: consumes,
         subscriptions:
           Enum.map(owner.subscriptions, fn ref ->
             %{
@@ -88,6 +94,7 @@ defmodule DomainContract.Verifiers.Compile do
        [],
        quote do
          @domain_contract_base unquote(Macro.escape(artifact))
+         @domain_contract_provider_ids unquote(Macro.escape(revisions))
          @contract_operations unquote(Enum.map(owner.operations, &to_string(&1.name)))
        end
      )}

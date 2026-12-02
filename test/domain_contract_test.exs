@@ -73,15 +73,18 @@ defmodule DomainContractTest do
       version(1)
       responsibility("Labels integer values.")
       operation(:label, input_type: :integer, output_type: :string)
+      operation(:"label.default", input_type: :integer, output_type: :string)
     end
 
     defc label(value) when value < 0, do: {:ok, "negative"}
     defc label(0), do: {:ok, "zero"}
     defc label(), do: {:ok, "positive"}
+    defc unquote(:"label.default")(), do: {:ok, "default"}
   end
 
   test "defc dispatches guarded, literal and argument-free clauses through call/3" do
     assert :ok = DomainContract.Implementation.check(Label)
+    assert {:ok, "default"} = Label.call("label.default", 1, %{})
     assert {:ok, "negative"} = Label.call("label", -1, %{})
     assert {:ok, "zero"} = Label.call("label", 0, %{})
     assert {:ok, "positive"} = Label.call("label", 1, %{})
@@ -289,7 +292,7 @@ defmodule DomainContractTest do
     assert Client.run(%{text: "hi"}) == {:ok, "hi"}
     assert Client.Helper.run(%{text: "helper"}) == {:ok, "helper"}
     assert Stranger.run() == {:error, {:invalid_contract, :undeclared_dependency}}
-    assert {:error, _} = Client.run(%{text: 2})
+    assert Client.run(%{text: 2}) == {:ok, 2}
     assert Runtime.input(Echo, :absent, %{}) == {:error, {:invalid_contract, :invalid_operation}}
   end
 
@@ -391,29 +394,26 @@ defmodule DomainContractTest do
 
         assert {:error, {:invalid_contract, :undeclared_dependency}} =
                  DomainContract.invoke(context, Echo, :echo, %{text: "forbidden"})
+
+        assert {:error, {:invalid_contract, :undeclared_dependency}} =
+                 DomainContract.invoke_external(context, Echo, :echo, %{text: "forbidden"})
       end)
 
       assert Context.current() == nil
     end
 
-    assert_raise RuntimeError, ~r/domain operation failed/, fn ->
-      NestedClient.run(%{text: 42})
-    end
+    assert NestedClient.run(%{text: 42}) == 42
   end
 
-  test "successful outputs and declared errors are checked" do
-    for {result, expected} <- [
-          {{:ok, 42}, :invalid},
-          {{:error, :unavailable}, {:error, :unavailable}},
-          {{:error, :undeclared}, :invalid},
-          {:bad, :invalid}
-        ] do
+  test "internal calls return owner values, while transport checks its envelope" do
+    for result <- [{:ok, 42}, {:error, :unavailable}, {:error, :undeclared}, :bad] do
       context = %{domain_contract: Context.new(Client, :trusted), result: result}
-      actual = Client.explicit(context, %{text: "hi"})
+      assert Client.explicit(context, %{text: "hi"}) == result
+      external = DomainContract.invoke_external(context, Echo, :echo, %{text: "hi"})
 
-      if expected == :invalid,
-        do: assert(match?({:error, {:invalid_contract, _}}, actual)),
-        else: assert(actual == expected)
+      if result == :bad,
+        do: assert(external == {:error, {:invalid_contract, :invalid_result}}),
+        else: assert(external == result)
     end
   end
 
@@ -449,8 +449,10 @@ defmodule DomainContractTest do
       assert schema == DomainContract.Schemas.id(old)
       assert pinned.("echo", "input", binding) == {:ok, "old"}
 
+      assert {:ok, 42} = DomainContract.invoke(binding, name, "echo", "input")
+
       assert {:error, {:invalid_contract, :provider_mismatch}} =
-               DomainContract.invoke(binding, name, "echo", "input")
+               DomainContract.invoke_external(binding, name, "echo", "input")
 
       refute DomainContract.SchemaStore.approved?(schema, DomainContract.Schemas.id(replacement))
     after
@@ -593,7 +595,9 @@ defmodule DomainContractTest do
     Editor.changed(%{}, 10)
     assert_receive {DomainContract.UI, _, {Subscriber, "two"}, _}
     refute_receive {DomainContract.UI, _, {Subscriber, "one"}, _}
-    assert {:error, _} = Editor.changed(%{}, "bad")
+    assert {:ok, %{}} = Editor.changed(%{}, "trusted value")
+    assert_receive {DomainContract.UI, _, {Subscriber, "two"}, _} = event
+    assert {:halt, %{received: %{id: "trusted value"}}} = DomainContract.UI.relay(event, %{})
 
     assert_raise ArgumentError, fn ->
       DomainContract.UI.relay(
@@ -762,9 +766,12 @@ defmodule DomainContractTest do
   end
 
   test "compiler rejects undeclared literal calls and missing public operations" do
-    for {dependencies, operation, reason} <- [
-          {"", ":echo", ~r/undeclared dependency/},
-          {"consumes #{inspect(Echo)}, only: [:echo]", ":missing", ~r/undeclared operations/}
+    for {dependencies, operation, literal, reason} <- [
+          {"", ":echo", "%{text: 1}", ~r/undeclared dependency/},
+          {"consumes #{inspect(Echo)}, only: [:echo]", ":missing", "%{}",
+           ~r/undeclared operations/},
+          {"consumes #{inspect(Echo)}, only: [:echo]", ":echo", "%{text: 1}",
+           ~r/invalid literal input/}
         ] do
       assert_raise CompileError, reason, fn ->
         Code.compile_string("""
@@ -775,7 +782,7 @@ defmodule DomainContractTest do
             responsibility "Owns a checked client."
             #{dependencies}
           end
-          def run, do: DomainContract.call(#{inspect(Echo)},#{operation},%{text: "hello"})
+          def run, do: DomainContract.call(#{inspect(Echo)},#{operation},#{literal})
         end
         """)
       end

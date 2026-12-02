@@ -1,6 +1,7 @@
 defmodule DomainContract.Runtime do
   @moduledoc """
-  Validates declared input/output structure including error values and the exact key representation.
+  Routes internal calls through declared operations. External dispatch also validates
+  incoming requests, including the exact map key representation.
 
   Descriptions remain normative behavioral rules for implementations and callers;
   this validator does not interpret or enforce them. A successful structural check
@@ -8,32 +9,70 @@ defmodule DomainContract.Runtime do
   """
   alias DomainContract.Info
 
-  def invoke(owner, target, operation, input, context) do
-    case dispatch(owner, target, operation, input, context) do
-      {:failure, reason} -> {:error, reason}
-      result -> result
+  @doc "Invokes an admitted internal operation without walking the values crossing the call."
+  def invoke(owner, target, operation, input, context) when is_atom(target) do
+    name = to_string(operation)
+
+    with :ok <- permitted(owner, target, name, context),
+         {:ok, {_revision, call}} <- capture(target) do
+      call.(name, input, context)
+    end
+  rescue
+    error in DomainContract.InvocationError -> {:error, error.reason}
+  end
+
+  def invoke(_, _, _, _, _), do: {:error, {:invalid_contract, :invocation}}
+
+  # The compiler checked this exact edge. Only an installed owner's own entry
+  # can use it; adapters and explicitly narrowed contexts keep their boundary.
+  defp permitted({:compiled, owner}, target, name, context) do
+    case DomainContract.Context.fetch(context) do
+      {:ok, %{compiled_owner: ^owner}} -> :ok
+      _ -> permitted(owner, target, name, context)
     end
   end
 
-  @doc "Transport adapter entry: preserves admission/validation failures separately from typed business errors."
+  defp permitted(owner, target, name, nil) do
+    if is_atom(owner) and function_exported?(owner, :__contract_routes__, 0) do
+      case Map.fetch(owner.__contract_routes__(), Atom.to_string(target)) do
+        {:ok, {names, _, _}} -> allowed_operation(names, name)
+        :error -> {:error, {:invalid_contract, :undeclared_dependency}}
+      end
+    else
+      # An older loaded owner only exports its canonical artifact.
+      with {:ok, consumer, _} <- consumer(owner, nil),
+           {:ok, ref} <- declared_dependency(consumer, target),
+           {:ok, _} <- operation(definition(consumer, ref), name),
+           do: :ok
+    end
+  end
+
+  defp permitted(owner, target, name, context) do
+    with {:ok, consumer, binding} <- consumer(owner, context),
+         {:ok, ref} <- declared_dependency(consumer, target),
+         {:ok, names} <- DomainContract.Context.allowed_operations(binding, ref["schema"]) do
+      allowed_operation(names, name)
+    end
+  end
+
+  defp allowed_operation(names, name) do
+    if name in names, do: :ok, else: {:error, {:invalid_contract, :invalid_operation}}
+  end
+
+  defp capture(target) do
+    if Code.ensure_loaded?(target) and function_exported?(target, :__contract_entry__, 0),
+      do: {:ok, target.__contract_entry__()},
+      else: {:error, {:unavailable, target}}
+  end
+
+  @doc "Admits an external operation, checks its input, and forwards the provider reply."
   def dispatch(owner, target, operation, input, context) when is_atom(target) do
     with {:ok, consumer, binding} <- consumer(owner, context),
          {:ok, reference} <- declared_dependency(consumer, target),
-         {:ok, expected} <- expected_definition(consumer, reference, binding),
-         {:ok, declaration} <- operation(expected, operation),
-         entities = Map.new(expected["entities"], &{&1["name"], &1}),
-         :ok <- value(declaration, :input, input, entities),
-         {:ok, call} <- entry(target, reference, expected, binding) do
-      case call.(to_string(operation), input, context) do
-        {:ok, output} = result ->
-          validated_result(value(declaration, :output, output, entities), result)
-
-        {:error, reason} = result ->
-          validated_result(value(declaration, :error, reason, entities), result)
-
-        _ ->
-          {:failure, {:invalid_contract, :invalid_result}}
-      end
+         {:ok, {revision, call}} <- capture(target),
+         {:ok, schema} <-
+           transport_schema(consumer, reference, target, revision, binding) do
+      checked_call(schema, operation, input, fn -> call.(to_string(operation), input, context) end)
     else
       {:error, reason} -> {:failure, reason}
     end
@@ -43,24 +82,43 @@ defmodule DomainContract.Runtime do
 
   def dispatch(_, _, _, _, _), do: {:failure, {:invalid_contract, :invocation}}
 
-  defp validated_result(:ok, result), do: result
-  defp validated_result({:error, reason}, _result), do: {:failure, reason}
-
-  # The local capture and schema come from one code generation. A concurrent
-  # replacement cannot redirect this call to unchecked new code.
-  defp entry(target, reference, expected, binding) do
-    if Code.ensure_loaded?(target) and function_exported?(target, :__contract_entry__, 0) do
-      {schema, call} = target.__contract_entry__()
-
-      if approved?(target, reference, schema, expected, binding),
-        do: {:ok, call},
-        else: {:error, {:invalid_contract, :provider_mismatch}}
+  @doc "Checks incoming peer input once and forwards the implementation's outcome."
+  def checked_call(schema, operation, input, deliver) do
+    with {:ok, declaration} <- operation(schema, operation),
+         entities = Map.new(schema["entities"], &{&1["name"], &1}),
+         :ok <- value(declaration, :input, input, entities) do
+      case deliver.() do
+        {status, _} = result when status in [:ok, :error, :failure] -> result
+        _ -> {:failure, {:invalid_contract, :invalid_result}}
+      end
     else
-      {:error, {:unavailable, target}}
+      {:invalid_value, path, expected} ->
+        {:failure,
+         {:invalid_contract,
+          %{
+            "module" => schema["module"],
+            "operation" => to_string(operation),
+            "path" => Enum.map(path, &diagnostic_key/1),
+            "expected" => expected
+          }}}
+
+      {:error, reason} ->
+        {:failure, reason}
     end
   end
 
-  defp approved?(target, reference, schema, expected, nil) do
+  defp transport_schema(consumer, reference, target, revision, nil) do
+    expected = definition(consumer, reference)
+
+    if approved?(target, reference, revision, expected),
+      do: {:ok, expected},
+      else: {:error, {:invalid_contract, :provider_mismatch}}
+  end
+
+  defp transport_schema(_, reference, _, revision, _binding),
+    do: DomainContract.SchemaStore.admitted_schema(reference["schema"], revision)
+
+  defp approved?(target, reference, schema, expected) do
     if reference["schema"] == schema do
       true
     else
@@ -71,8 +129,7 @@ defmodule DomainContract.Runtime do
     end
   end
 
-  defp approved?(_target, reference, schema, _expected, _binding),
-    do: DomainContract.SchemaStore.approve(reference["schema"], schema) == :ok
+  defp consumer(:context, nil), do: {:error, {:invalid_contract, :caller_context}}
 
   defp consumer(owner, nil) when is_atom(owner), do: {:ok, Info.canonical(owner), nil}
 
@@ -101,6 +158,12 @@ defmodule DomainContract.Runtime do
   def dependency(%{"format_version" => version}, _module) when version != 9,
     do: {:error, {:invalid_contract, :format_version}}
 
+  def dependency(owner, module) when is_atom(owner) do
+    if function_exported?(owner, :__contract_binding__, 0),
+      do: declared_dependency(owner.__contract_binding__(), module),
+      else: declared_dependency(Info.canonical(owner), module)
+  end
+
   def dependency(consumer, module) do
     consumer = canonical(consumer)
 
@@ -119,11 +182,6 @@ defmodule DomainContract.Runtime do
       _ -> {:error, {:invalid_contract, :ambiguous_contract}}
     end
   end
-
-  defp expected_definition(consumer, reference, nil), do: {:ok, definition(consumer, reference)}
-
-  defp expected_definition(_consumer, reference, _binding),
-    do: DomainContract.SchemaStore.fetch(reference["schema"])
 
   # A compiled local owner carries its requirements inline. Bound platform
   # consumers use schemas owned by the selected installation.
@@ -153,6 +211,7 @@ defmodule DomainContract.Runtime do
         Map.new(entities, &{&1["name"], &1}),
         path
       )
+      |> validation_result()
 
   # Captured compiler metadata is already canonical. Invocation must not rescan
   # build inputs or serialize the complete dependency graph for each value.
@@ -167,7 +226,25 @@ defmodule DomainContract.Runtime do
     with {:ok, declaration} <- operation(contract, operation),
          do:
            value(declaration, direction, value, Map.new(contract["entities"], &{&1["name"], &1}))
+           |> validation_result()
   end
+
+  defp diagnostic_key({:unknown_field, key}) when is_binary(key) or is_atom(key),
+    do: to_string(key)
+
+  defp diagnostic_key({:unknown_field, key}), do: inspect(key, limit: 3, printable_limit: 80)
+  defp diagnostic_key(key), do: to_string(key)
+
+  defp validation_result({:invalid_value, path, _}) do
+    invalid(
+      Enum.map(path, fn
+        {:unknown_field, _} -> :unknown_field
+        key -> key
+      end)
+    )
+  end
+
+  defp validation_result(result), do: result
 
   defp operation(contract, name) do
     case Enum.find(contract["operations"], &(&1["name"] == to_string(name))) do
@@ -186,7 +263,14 @@ defmodule DomainContract.Runtime do
     end
   end
 
-  defp check(["struct", name, fields], %{__struct__: module} = value, entities, path)
+  defp check(type, value, entities, path) do
+    case check_value(type, value, entities, path) do
+      {:error, {:invalid_contract, invalid_path}} -> {:invalid_value, invalid_path, type}
+      result -> result
+    end
+  end
+
+  defp check_value(["struct", name, fields], %{__struct__: module} = value, entities, path)
        when is_atom(module) do
     with true <- Atom.to_string(module) == name,
          :ok <- check(fields, Map.delete(value, :__struct__), entities, path),
@@ -197,20 +281,28 @@ defmodule DomainContract.Runtime do
     end
   end
 
-  defp check("atom", value, _, _) when is_atom(value), do: :ok
-  defp check(["nullable", _], nil, _, _), do: :ok
-  defp check(["nullable", type], value, entities, path), do: check(type, value, entities, path)
+  defp check_value("atom", value, _, _) when is_atom(value), do: :ok
+  defp check_value(["nullable", _], nil, _, _), do: :ok
 
-  defp check(["map", mode, fields], value, entities, path) when is_map(value) do
+  defp check_value(["nullable", type], value, entities, path),
+    do: check(type, value, entities, path)
+
+  defp check_value(["map", mode, fields], value, entities, path) when is_map(value) do
     with {:ok, indexed} <- keys(value, mode),
-         true <- Enum.sort(Map.keys(fields)) == Enum.sort(Map.keys(indexed)) do
-      each(fields, fn {key, type} -> check(type, indexed[key], entities, path ++ [key]) end)
+         [] <- Map.keys(indexed) -- Map.keys(fields) do
+      each(fields, fn {key, type} ->
+        case Map.fetch(indexed, key) do
+          {:ok, item} -> check(type, item, entities, path ++ [key])
+          :error -> {:invalid_value, path ++ [key], type}
+        end
+      end)
     else
-      _ -> invalid(path ++ [:unknown_or_missing_field])
+      [unknown | _] -> invalid(path ++ [unknown])
+      :error -> invalid(path)
     end
   end
 
-  defp check(["tuple", types], value, entities, path) when is_tuple(value) do
+  defp check_value(["tuple", types], value, entities, path) when is_tuple(value) do
     if tuple_size(value) == length(types),
       do:
         each(Enum.zip(types, Tuple.to_list(value)), fn {type, item} ->
@@ -219,25 +311,25 @@ defmodule DomainContract.Runtime do
       else: invalid(path)
   end
 
-  defp check("null", nil, _entities, _path), do: :ok
-  defp check("binary", value, _, _) when is_binary(value), do: :ok
+  defp check_value("null", nil, _entities, _path), do: :ok
+  defp check_value("binary", value, _, _) when is_binary(value), do: :ok
 
-  defp check("string", value, _, path) when is_binary(value),
+  defp check_value("string", value, _, path) when is_binary(value),
     do: if(String.valid?(value), do: :ok, else: invalid(path))
 
-  defp check("json", value, _, path), do: if(json?(value), do: :ok, else: invalid(path))
-  defp check("integer", value, _, _) when is_integer(value), do: :ok
-  defp check("float", value, _, _) when is_number(value), do: :ok
-  defp check("boolean", value, _, _) when is_boolean(value), do: :ok
+  defp check_value("json", value, _, path), do: if(json?(value), do: :ok, else: invalid(path))
+  defp check_value("integer", value, _, _) when is_integer(value), do: :ok
+  defp check_value("float", value, _, _) when is_number(value), do: :ok
+  defp check_value("boolean", value, _, _) when is_boolean(value), do: :ok
 
-  defp check("json_scalar", value, _, _)
+  defp check_value("json_scalar", value, _, _)
        when is_nil(value) or is_boolean(value) or is_number(value),
        do: :ok
 
-  defp check("json_scalar", value, entities, path) when is_binary(value),
+  defp check_value("json_scalar", value, entities, path) when is_binary(value),
     do: check("string", value, entities, path)
 
-  defp check(["enum", values], value, _, path) do
+  defp check_value(["enum", values], value, _, path) do
     encoded =
       if is_atom(value) and value not in [true, false, nil],
         do: ["atom", Atom.to_string(value)],
@@ -246,16 +338,18 @@ defmodule DomainContract.Runtime do
     if Enum.any?(values, &(&1 === encoded)), do: :ok, else: invalid(path)
   end
 
-  defp check(["union", types], value, entities, path) do
+  defp check_value(["union", types], value, entities, path) do
     if Enum.any?(types, &(check(&1, value, entities, path) == :ok)),
       do: :ok,
       else: invalid(path)
   end
 
-  defp check(["variant", choices], value, entities, path) when is_map(value) do
+  defp check_value(["variant", choices], value, entities, path) when is_map(value) do
+    unknown = Map.keys(value) -- ["type", "data"]
+
     cond do
-      Enum.any?(Map.keys(value), &(&1 not in ["type", "data"])) ->
-        invalid(path ++ [:unknown_field])
+      unknown != [] ->
+        invalid(path ++ [{:unknown_field, hd(unknown)}])
 
       not Map.has_key?(choices, value["type"]) ->
         invalid(path ++ ["type"])
@@ -268,41 +362,45 @@ defmodule DomainContract.Runtime do
     end
   end
 
-  defp check("datetime", value, _, path) when is_binary(value) do
+  defp check_value("datetime", value, _, path) when is_binary(value) do
     if match?({:ok, _, _}, DateTime.from_iso8601(value)), do: :ok, else: invalid(path)
   end
 
-  defp check(["list", type], values, entities, path) when is_list(values),
-    do: each(values, &check(type, &1, entities, path))
+  defp check_value(["list", type], values, entities, path) when is_list(values),
+    do:
+      each(Stream.with_index(values), fn {item, index} ->
+        check(type, item, entities, path ++ [index])
+      end)
 
-  defp check(["dictionary", type], values, entities, path)
+  defp check_value(["dictionary", type], values, entities, path)
        when is_map(values) and not is_struct(values) do
     each(values, fn {key, value} ->
       if is_binary(key), do: check(type, value, entities, path ++ [key]), else: invalid(path)
     end)
   end
 
-  defp check(["entity", name], value, entities, path) when is_map(value) do
+  defp check_value(["entity", name], value, entities, path) when is_map(value) do
     entity = Map.fetch!(entities, name)
     fields = entity["fields"]
     names = Enum.map(fields, & &1["name"])
 
     with {:ok, indexed} <- keys(value, entity["keys"]),
-         true <- Enum.all?(Map.keys(indexed), &(&1 in names)) do
+         [] <- Map.keys(indexed) -- names do
       each(fields, &field(&1, indexed, entities, path))
     else
-      _ -> invalid(path ++ [:unknown_field])
+      [key | _] -> invalid(path ++ [{:unknown_field, key}])
+      :error -> invalid(path ++ [:unknown_field])
     end
   end
 
-  defp check(_, _, _, path), do: invalid(path)
+  defp check_value(_, _, _, path), do: invalid(path)
 
   defp field(field, value, entities, path) do
     key = field["name"]
 
     cond do
       field["optional"] and not Map.has_key?(value, key) -> :ok
-      not Map.has_key?(value, key) -> invalid(path ++ [key])
+      not Map.has_key?(value, key) -> {:invalid_value, path ++ [key], field["type"]}
       true -> check(field["type"], value[key], entities, path ++ [key])
     end
   end

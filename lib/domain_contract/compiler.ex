@@ -132,6 +132,27 @@ defmodule DomainContract.Compiler do
     # exact definitions; their executable wrappers must still be inspected.
     entry_metadata = entry_metadata(platform)
 
+    local_id = DomainContract.Schemas.id(artifact)
+
+    revisions =
+      Map.put(
+        Module.get_attribute(env.module, :domain_contract_provider_ids),
+        artifact["module"],
+        local_id
+      )
+
+    routes =
+      Map.new(references, fn ref ->
+        schema =
+          if ref["schema"] == local_id,
+            do: artifact,
+            else: Map.fetch!(artifact["schemas"], ref["schema"])
+
+        {ref["module"],
+         {Enum.map(schema["operations"], & &1["name"]), ref["schema"],
+          Map.fetch!(revisions, ref["module"])}}
+      end)
+
     entry =
       if operations != [] do
         invoke =
@@ -139,20 +160,17 @@ defmodule DomainContract.Compiler do
             quote(do: &call/3)
           else
             quote do
-              fn operation, input, context ->
-                DomainContract.Context.enter(
-                  unquote(Macro.escape(DomainContract.Info.binding(artifact))),
-                  context,
-                  fn owner_context -> call(operation, input, owner_context) end
-                )
-              end
+              DomainContract.Context.entry(
+                unquote(Macro.escape(DomainContract.Info.binding(artifact))),
+                &call/3
+              )
             end
           end
 
         quote do
           @doc false
           def __contract_entry__,
-            do: {unquote(DomainContract.Schemas.id(artifact)), unquote(invoke)}
+            do: {unquote(local_id), unquote(invoke)}
         end
       end
 
@@ -169,7 +187,13 @@ defmodule DomainContract.Compiler do
         operations: unquote(covered)
       }
       @doc false
-      def __contract__, do: unquote(Macro.escape(artifact))
+      def __contract_binding__, do: unquote(Macro.escape(DomainContract.Info.binding(artifact)))
+      @doc false
+      def __contract_routes__, do: unquote(Macro.escape(routes))
+      @doc false
+      def __contract__,
+        do: :erlang.binary_to_term(unquote(:erlang.term_to_binary(artifact, [:compressed])))
+
       @doc false
       def __domain_contracts__, do: [__contract__()]
       @doc false
