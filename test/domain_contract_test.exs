@@ -27,7 +27,7 @@ defmodule DomainContractTest do
       end
     end
 
-    def call("echo", input, context) do
+    defc echo(input, context) do
       case context do
         %{result: result} -> result
         %{source: %{user: 7, execution: "kept"}} -> {:ok, input.text <> " adapted"}
@@ -63,7 +63,28 @@ defmodule DomainContractTest do
       end
     end
 
-    def call("relay", input, _context), do: DomainContract.call(Echo, :echo, input)
+    defc relay(input), do: DomainContract.call(Echo, :echo, input)
+  end
+
+  defmodule Label do
+    use DomainContract
+
+    contract do
+      version(1)
+      responsibility("Labels integer values.")
+      operation(:label, input_type: :integer, output_type: :string)
+    end
+
+    defc label(value) when value < 0, do: {:ok, "negative"}
+    defc label(0), do: {:ok, "zero"}
+    defc label(), do: {:ok, "positive"}
+  end
+
+  test "defc dispatches guarded, literal and argument-free clauses through call/3" do
+    assert :ok = DomainContract.Implementation.check(Label)
+    assert {:ok, "negative"} = Label.call("label", -1, %{})
+    assert {:ok, "zero"} = Label.call("label", 0, %{})
+    assert {:ok, "positive"} = Label.call("label", 1, %{})
   end
 
   defmodule NestedClient do

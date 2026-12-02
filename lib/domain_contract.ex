@@ -59,10 +59,42 @@ defmodule DomainContract do
       unquote(dependency)
       DomainContract.Compiler.capture_boundary(__MODULE__)
       unquote(code)
+      import DomainContract, only: [defc: 2]
       @domain_contract_entry unquote(entry)
       @domain_contract_spark_options @opts
       DomainContract.Compiler.isolate_callbacks(__MODULE__)
     end
+  end
+
+  @doc """
+  Implements a declared operation as a public `call/3` clause.
+
+  Use `defc get()`, `defc get(input)`, or `defc get(input, context)`.
+  Omitted arguments are ignored. Patterns and guards work as in `def`.
+  """
+  defmacro defc(head, body) do
+    quote do
+      def unquote(contract_call_head(head)), unquote(body)
+    end
+  end
+
+  defp contract_call_head({:when, meta, [head, guard]}) do
+    {:when, meta, [contract_call_head(head), guard]}
+  end
+
+  defp contract_call_head({name, meta, args})
+       when is_atom(name) and is_list(args) and length(args) <= 2 do
+    if Enum.any?(args, &match?({:\\, _, _}, &1)) do
+      raise ArgumentError, "defc arguments cannot have default values"
+    end
+
+    [input, context] = Enum.take(args ++ [quote(do: _), quote(do: _)], 2)
+    {:call, meta, [Atom.to_string(name), input, context]}
+  end
+
+  defp contract_call_head(head) do
+    raise ArgumentError,
+          "expected defc name(), name(input), or name(input, context), got: #{Macro.to_string(head)}"
   end
 
   @impl true

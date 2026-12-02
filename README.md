@@ -22,7 +22,7 @@ defmodule MyApp.Items do
     end
   end
 
-  def call("get", %{id: id}, context), do: MyApp.Items.Persistence.get(id, context)
+  defc get(%{id: id}, context), do: MyApp.Items.Persistence.get(id, context)
 end
 
 defmodule MyApp.Checkout do
