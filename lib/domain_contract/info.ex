@@ -69,7 +69,7 @@ defmodule DomainContract.Info do
     do:
       struct
       |> Map.from_struct()
-      |> Map.drop([:__spark_metadata__, :module, :definition, :inputs, :outputs])
+      |> Map.drop([:__spark_metadata__, :module, :definition, :inputs, :outputs, :action])
       |> Map.new(fn {k, v} ->
         {k,
          if(k in [:type, :input_type, :output_type, :error_type, :payload],

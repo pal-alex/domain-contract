@@ -111,6 +111,22 @@ defmodule DomainContractTest do
     defp unknown(name, _input, _context), do: {:error, {:unknown, name}}
   end
 
+  test "operation bindings and source locations stay out of format 9 schema identities" do
+    operation = %DomainContract.Operation{name: :echo, input_type: :string, output_type: :string}
+
+    schema = fn operation ->
+      DomainContract.Info.contract(%DomainContract.Domain{
+        module: NamedRouter,
+        version: 1,
+        responsibility: "Echo",
+        operations: [operation]
+      })
+    end
+
+    assert schema.(operation) == schema.(%{operation | action: quote(line: 42, do: &route/3)})
+    refute Map.has_key?(hd(NamedRouter.__contract__()["operations"]), "action")
+  end
+
   test "a shared router sees the wire name and fallback receives unknown operations" do
     assert {:ok, {"echo", "request", :trusted}} = NamedRouter.call("echo", "request", :trusted)
     assert {:error, {:unknown, "missing"}} = NamedRouter.call("missing", 42, :trusted)
