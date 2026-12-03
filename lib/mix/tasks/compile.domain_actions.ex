@@ -89,16 +89,34 @@ defmodule Mix.Tasks.Compile.DomainActions do
 
   def trace({:on_module, _, _}, env) do
     calls = Process.delete({__MODULE__, env.module}) || %{}
-    path = calls_path(env.module)
+    path = calls_path(env.file)
     File.mkdir_p!(Path.dirname(path))
-    File.write!(path, :erlang.term_to_binary(calls))
+
+    # A framework can emit additional BEAMs for this source using Module.create/3
+    # without inheriting its tracers. Keep one receipt for the compilation unit.
+    :global.trans({{__MODULE__, path}, self()}, fn ->
+      source_calls =
+        case File.read(path) do
+          {:ok, bytes} -> :erlang.binary_to_term(bytes)
+          {:error, :enoent} -> %{}
+          {:error, reason} -> raise File.Error, reason: reason, action: "read", path: path
+        end
+
+      updated = Map.put(source_calls, env.module, calls)
+      temporary = path <> ".tmp"
+      File.write!(temporary, :erlang.term_to_binary(updated, [:compressed]))
+      File.rename!(temporary, path)
+    end)
+
     :ok
   end
 
   def trace(_, _), do: :ok
 
-  defp calls_path(module),
-    do: Path.join([Mix.Project.manifest_path(), "domain_actions", Atom.to_string(module)])
+  defp calls_path(source) do
+    key = :crypto.hash(:sha256, Path.expand(source)) |> Base.encode16(case: :lower)
+    Path.join([Mix.Project.manifest_path(), "domain_actions", key])
+  end
 
   defp read_module(path) do
     with {:ok, {module, [debug_info: {:debug_info_v1, backend, data}]}} <-
@@ -111,7 +129,9 @@ defmodule Mix.Tasks.Compile.DomainActions do
   end
 
   defp check_module(module, info, targets, components) do
-    body_calls = module |> calls_path() |> File.read!() |> :erlang.binary_to_term()
+    path = calls_path(info.file)
+    source_calls = path |> File.read!() |> :erlang.binary_to_term()
+    body_calls = Map.get(source_calls, module, %{})
 
     live_view? = Phoenix.LiveView in Keyword.get_values(info.attributes, :behaviour)
     attached = Keyword.get_values(info.attributes, :domain_html_hooks) |> Map.new()

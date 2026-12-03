@@ -23,7 +23,7 @@ defmodule Domain.Component.Model do
   end
 
   def wrapper(name, template, env) do
-    Code.string_to_quoted!("def #{name}(assigns), do: ~H|#{template}|",
+    Code.string_to_quoted!("def #{name}(%{} = assigns), do: ~H|#{template}|",
       line: env.line,
       file: env.file
     )

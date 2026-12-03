@@ -68,8 +68,23 @@ defmodule Domain.CompileTest do
       mix.(["compile", "--warnings-as-errors", "--no-prune-code-paths", "--no-deps-check"])
     end
 
+    emitted = fn expression ->
+      File.write!(Path.join(dir, "lib/emitter.ex"), """
+      defmodule Ledger.Emitter do
+        Module.create(Ledger.Emitted, quote(do: def(result(), do: #{expression})),
+          file: __ENV__.file, line: __ENV__.line)
+      end
+      """)
+    end
+
+    emitted.(":ok")
     caller.("")
     assert {_, 0} = build.()
+
+    emitted.("Ledger.Posting.credit(1, 2)")
+    assert {error, 1} = build.()
+    assert error =~ "call to Ledger.Posting.credit/2 from Ledger.Emitted bypasses"
+    emitted.(":ok")
 
     for body <- [
           "def bypass(a, b), do: Ledger.Posting.credit(a, b)",

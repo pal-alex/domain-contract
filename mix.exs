@@ -4,7 +4,7 @@ defmodule DomainContract.MixProject do
   def project do
     [
       app: :domain_contract,
-      version: "3.0.1",
+      version: "3.0.2",
       elixir: "~> 1.18",
       compilers: [:boundary] ++ Mix.compilers() ++ [:domain_actions],
       preferred_cli_env: [verify: :test],

@@ -137,9 +137,9 @@ defmodule Domain.Component.Html do
       @domain_html_contract unquote(Macro.escape(routes))
 
       @doc false
-      def on_mount(:domain_html, _params, _session, socket) do
+      def on_mount(:domain_html, _params, _session, %{view: view} = socket) do
         bindings =
-          socket.view.__info__(:attributes)
+          :erlang.get_module_info(view, :attributes)
           |> Keyword.get_values(:domain_html_hooks)
           |> List.flatten()
 
@@ -147,7 +147,7 @@ defmodule Domain.Component.Html do
           do:
             raise(
               ArgumentError,
-              "declare attach_html for #{inspect(__MODULE__)} in #{inspect(socket.view)}"
+              "declare attach_html for #{inspect(__MODULE__)} in #{inspect(view)}"
             )
 
         {:cont, unquote(attach)}
@@ -156,13 +156,13 @@ defmodule Domain.Component.Html do
       unquote(Model.derive(fields))
       defp hook_model(assigns), do: derive_model(nil, %{unquote_splicing(inputs)})
 
-      defp domain_event(name, params, socket) do
+      defp domain_event(name, params, %{assigns: assigns} = socket) do
         case transition(name, params) do
           {:skip, disposition} ->
             {disposition, socket}
 
           apply_transition ->
-            model = hook_model(socket.assigns)
+            model = hook_model(assigns)
             next = apply_transition.(model)
             validate_transition!(model, next)
             {:halt, assign(socket, Map.take(next, unquote(locals)))}

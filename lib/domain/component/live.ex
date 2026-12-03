@@ -113,9 +113,9 @@ defmodule Domain.Component.Live do
       @impl true
       unquote_splicing(update)
 
-      def update(unquote(prop_pattern) = input, socket)
+      def update(unquote(prop_pattern) = input, %{assigns: assigns} = socket)
           when map_size(input) == unquote(length(props) + 1) do
-        previous = Map.get(socket.assigns, :model)
+        previous = Map.get(assigns, :model)
 
         base =
           Map.merge(
