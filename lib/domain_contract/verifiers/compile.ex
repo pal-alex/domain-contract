@@ -93,6 +93,14 @@ defmodule DomainContract.Verifiers.Compile do
        dsl,
        [],
        quote do
+         @domain_contract_actions unquote(
+                                    Macro.escape(
+                                      for op <- owner.operations,
+                                          op.action,
+                                          do: {op.name, op.action}
+                                    )
+                                  )
+         @domain_contract_fallback unquote(Macro.escape(get.(:fallback)))
          @domain_contract_base unquote(Macro.escape(artifact))
          @domain_contract_provider_ids unquote(Macro.escape(revisions))
          @contract_operations unquote(Enum.map(owner.operations, &to_string(&1.name)))

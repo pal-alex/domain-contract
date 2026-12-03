@@ -102,11 +102,14 @@ defmodule DomainContract.Compiler do
     DomainContract.Owned.validate(env, artifact)
     operations = Enum.map(artifact["operations"], & &1["name"])
 
+    {routes_ast, routed} = DomainContract.Actions.compile(env, operations)
+
     covered =
       (Module.get_attribute(env.module, :domain_contract_definitions) || [])
       |> Enum.flat_map(fn {definition_env, operation, guards} ->
         DomainContract.Implementation.guarded_names(definition_env, operation, guards)
       end)
+      |> Enum.concat(routed)
       |> Enum.uniq()
       |> Enum.sort()
 
@@ -175,6 +178,7 @@ defmodule DomainContract.Compiler do
       end
 
     quote do
+      unquote(routes_ast)
       unquote(platform)
       unquote(entry)
       Module.register_attribute(__MODULE__, :domain_contract_artifact, persist: true)

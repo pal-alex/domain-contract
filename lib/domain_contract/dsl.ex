@@ -31,6 +31,7 @@ defmodule DomainContract.Dsl do
     target: DomainContract.Operation,
     args: [:name],
     schema: [
+      action: [type: :quoted],
       name: [type: :atom, required: true],
       input: [type: :atom],
       output: [type: :atom],
@@ -85,6 +86,7 @@ defmodule DomainContract.Dsl do
     name: :contract,
     after_define: {DomainContract.Dsl, :single_contract},
     schema: [
+      fallback: [type: :quoted],
       version: [type: :pos_integer, required: true],
       responsibility: [type: :string, required: true],
       description: [type: :string],

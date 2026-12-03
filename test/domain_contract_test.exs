@@ -15,6 +15,7 @@ defmodule DomainContractTest do
       responsibility("Owns echo and its validation.")
 
       operation :echo do
+        action(&echo/2)
         error_type({:enum, [:unavailable]})
 
         input_entity :request do
@@ -27,7 +28,7 @@ defmodule DomainContractTest do
       end
     end
 
-    defc echo(input, context) do
+    defp echo(input, context) do
       case context do
         %{result: result} -> result
         %{source: %{user: 7, execution: "kept"}} -> {:ok, input.text <> " adapted"}
@@ -58,12 +59,13 @@ defmodule DomainContractTest do
       consumes(Echo, only: [:echo])
 
       operation :relay do
+        action(&relay/1)
         input_type(%{text: :string})
         output_type(:string)
       end
     end
 
-    defc relay(input), do: DomainContract.call(Echo, :echo, input)
+    defp relay(input), do: DomainContract.call(Echo, :echo, input)
   end
 
   defmodule Label do
@@ -72,22 +74,71 @@ defmodule DomainContractTest do
     contract do
       version(1)
       responsibility("Labels integer values.")
-      operation(:label, input_type: :integer, output_type: :string)
-      operation(:"label.default", input_type: :integer, output_type: :string)
+      operation(:label, action: &label/1, input_type: :integer, output_type: :string)
+
+      operation(:"label.default",
+        action: &default_label/0,
+        input_type: :integer,
+        output_type: :string
+      )
     end
 
-    defc label(value) when value < 0, do: {:ok, "negative"}
-    defc label(0), do: {:ok, "zero"}
-    defc label(), do: {:ok, "positive"}
-    defc unquote(:"label.default")(), do: {:ok, "default"}
+    defp label(value) when value < 0, do: {:ok, "negative"}
+    defp label(0), do: {:ok, "zero"}
+    defp label(_), do: {:ok, "positive"}
+    defp default_label(), do: {:ok, "default"}
   end
 
-  test "defc dispatches guarded, literal and argument-free clauses through call/3" do
+  test "operation actions dispatch guarded, literal and argument-free clauses through call/3" do
     assert :ok = DomainContract.Implementation.check(Label)
     assert {:ok, "default"} = Label.call("label.default", 1, %{})
     assert {:ok, "negative"} = Label.call("label", -1, %{})
     assert {:ok, "zero"} = Label.call("label", 0, %{})
     assert {:ok, "positive"} = Label.call("label", 1, %{})
+  end
+
+  defmodule NamedRouter do
+    use DomainContract
+
+    contract do
+      version(1)
+      responsibility("Exercises named routes and unknown operation fallback.")
+      fallback(&unknown/3)
+      operation(:echo, action: &route/3, input_type: :string, output_type: :string)
+    end
+
+    defp route(name, input, context), do: {:ok, {name, input, context}}
+    defp unknown(name, _input, _context), do: {:error, {:unknown, name}}
+  end
+
+  test "a shared router sees the wire name and fallback receives unknown operations" do
+    assert {:ok, {"echo", "request", :trusted}} = NamedRouter.call("echo", "request", :trusted)
+    assert {:error, {:unknown, "missing"}} = NamedRouter.call("missing", 42, :trusted)
+  end
+
+  test "action owners reject handwritten entry points and missing bindings" do
+    for {extra, message} <- [
+          {"def call(_, _, _), do: :outside", "call/3 is generated"},
+          {"", "declare an action for every operation"}
+        ] do
+      other = if extra == "", do: "operation(:other, input_type: :string, output_type: :string)"
+
+      source = """
+      defmodule ActionOwner#{System.unique_integer([:positive])} do
+        use DomainContract
+        contract do
+          version(1)
+          responsibility("Exercises provider action boundaries.")
+          operation(:echo, action: &echo/1, input_type: :string, output_type: :string)
+          #{other}
+        end
+        defp echo(input), do: {:ok, input}
+        #{extra}
+      end
+      """
+
+      assert_raise CompileError, ~r/#{message}/, fn -> Code.compile_string(source) end
+    end
   end
 
   defmodule NestedClient do

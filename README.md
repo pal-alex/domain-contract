@@ -15,6 +15,7 @@ defmodule MyApp.Items do
     responsibility "Owns item lookup and lifecycle; does not own billing."
 
     operation :get do
+      action &get/2
       input_entity :lookup do
         field :id, :integer
       end
@@ -22,7 +23,7 @@ defmodule MyApp.Items do
     end
   end
 
-  defc get(%{id: id}, context), do: MyApp.Items.Persistence.get(id, context)
+  defp get(%{id: id}, context), do: MyApp.Items.Persistence.get(id, context)
 end
 
 defmodule MyApp.Checkout do
@@ -339,3 +340,27 @@ Remove architecture bypass declarations, operation fragments and untyped payload
 select consumed operations, declare key modes and expected errors. Refresh independent
 metadata inputs before compiling consumers. Old executable packages are not upgraded
 by changing a JSON version number. The previous format-8 deployment notes are historical.
+
+### Domain actions and components in 3.0
+
+A typed provider binds each operation to a literal local or remote capture with
+`action: &lookup/2`. Arity zero ignores the request, arity one receives the input,
+and arity two receives input and trusted context. A shared router of arity three
+also receives the wire operation name first. An optional contract-level
+`fallback &unknown/3` handles unknown wire names. The generated public entry is
+`call/3`. Transport adapters implementing the wire protocol directly can declare
+explicit `call/3` clauses instead. Schema identities and installation grants are
+independent of these implementation choices.
+
+Use `Domain` and `Domain.Action` for local synchronous and asynchronous actions.
+For Phoenix, use `Domain.Component.Live` or `Domain.Component.Html`. Their
+`contract do` declares the model, renderer, events and public actions. Stateful
+components expose `live/1` and named commands; functional components expose
+`html/1` and can attach their declared events with `attach_html Component`.
+
+Enable the application compilers and tracer when using these module boundaries:
+
+```elixir
+compilers: [:boundary] ++ Mix.compilers() ++ [:domain_actions],
+elixirc_options: [tracers: [Mix.Tasks.Compile.DomainActions]]
+```

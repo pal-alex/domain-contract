@@ -2,6 +2,7 @@ defmodule DomainContract.Operation do
   @moduledoc false
   defstruct [
     :name,
+    :action,
     :input,
     :output,
     :input_type,
