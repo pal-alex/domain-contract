@@ -30,17 +30,12 @@ defmodule DomainContract.Actions do
           {nil, targets}
         end
 
-      if Enum.any?(targets, fn {module, _, _} -> module != nil end) do
+      remote = Enum.reject(targets, &(elem(&1, 0) == nil)) |> Enum.uniq()
+
+      if remote != [] do
         Domain.check_compiler!(env)
-
-        Module.register_attribute(env.module, :domain_transitions,
-          accumulate: true,
-          persist: true
-        )
-
-        for target <- targets, elem(target, 0) != nil do
-          Module.put_attribute(env.module, :domain_transitions, {:action, :operation, target})
-        end
+        Module.register_attribute(env.module, :domain_contract_action_targets, persist: true)
+        Module.put_attribute(env.module, :domain_contract_action_targets, remote)
       end
 
       {quote do
@@ -52,7 +47,7 @@ defmodule DomainContract.Actions do
   end
 
   defp clause(env, operation, capture) do
-    {{module, name, arity} = target, check} = Domain.named_target!(capture, :any, env)
+    {{module, name, arity} = target, _check} = Domain.named_target!(capture, :any, env)
 
     if arity > 3 or (is_nil(operation) and arity != 3),
       do: fail!(env, "operation actions accept up to three arguments; fallback takes three")
@@ -68,8 +63,6 @@ defmodule DomainContract.Actions do
       if arity == 3, do: [wire_name, input, context], else: Enum.take([input, context], arity)
 
     {quote do
-       unquote(check)
-
        def call(unquote(wire_name), unquote(input), unquote(context)),
          do: unquote(Domain.call(target, args))
      end, target}

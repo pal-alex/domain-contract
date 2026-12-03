@@ -122,6 +122,7 @@ defmodule Domain.CompileTest do
     File.write!(impl, """
     defmodule Ledger.Posting do
       use Domain.Action
+      Code.ensure_compiled!(Ledger)
       def credit(amount, balance), do: {:ok, amount + balance}
     end
     """)
@@ -148,5 +149,13 @@ end")
 end")
     assert {error, 1} = build.()
     assert error =~ "call to Ledger.Posting.credit/2 from Ledger.Neighbor bypasses"
+    File.write!(neighbor, "defmodule Ledger.Neighbor do
+end")
+    File.write!(impl, "defmodule Ledger.Posting do
+use Domain.Action
+Code.ensure_compiled!(Ledger)
+end")
+    assert {error, 1} = mix.(["compile", "--no-prune-code-paths", "--no-deps-check"])
+    assert error =~ "undefined action target Ledger.Posting.credit/2"
   end
 end

@@ -17,6 +17,11 @@ defmodule Mix.Tasks.Compile.DomainActions do
         {module, %{kind: kind, hooked?: Keyword.has_key?(attrs, :domain_html_contract)}}
       end
 
+    for {_owner, info} <- modules,
+        target <- info.attributes[:domain_contract_action_targets] || [] do
+      check_export!(target, modules, info.file)
+    end
+
     targets =
       for {_, %{attributes: attrs}} <- modules,
           {module, _, _} = target <- declared_targets(attrs),
@@ -44,7 +49,27 @@ defmodule Mix.Tasks.Compile.DomainActions do
           do: target
 
     transitions = for {_, _, target} <- Keyword.get_values(attrs, :domain_transitions), do: target
-    actions ++ transitions
+    actions ++ transitions ++ (attrs[:domain_contract_action_targets] || [])
+  end
+
+  # An owned implementation may need its provider's schema while it compiles.
+  # Check the final export table without adding a provider-to-implementation compile edge.
+  defp check_export!({module, name, arity}, modules, file) do
+    exported? =
+      case modules do
+        %{^module => info} ->
+          Enum.any?(info.definitions, &match?({{^name, ^arity}, :def, _, _}, &1))
+
+        _ ->
+          Code.ensure_loaded?(module) and function_exported?(module, name, arity)
+      end
+
+    unless exported?,
+      do:
+        raise(CompileError,
+          file: file,
+          description: "undefined action target #{Exception.format_mfa(module, name, arity)}"
+        )
   end
 
   # Calls made while evaluating a module body disappear from the compiled
