@@ -1,4 +1,4 @@
-defmodule Mix.Tasks.Compile.DomainActions do
+defmodule Mix.Tasks.Compile.DomainContract do
   @moduledoc "Checks static references to action implementations in the compiled application."
   use Mix.Task.Compiler
   use Boundary
@@ -115,7 +115,7 @@ defmodule Mix.Tasks.Compile.DomainActions do
 
   defp calls_path(source) do
     key = :crypto.hash(:sha256, Path.expand(source)) |> Base.encode16(case: :lower)
-    Path.join([Mix.Project.manifest_path(), "domain_actions", key])
+    Path.join([Mix.Project.manifest_path(), "domain_contract", key])
   end
 
   defp read_module(path) do

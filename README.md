@@ -361,6 +361,6 @@ components expose `live/1` and named commands; functional components expose
 Enable the application compilers and tracer when using these module boundaries:
 
 ```elixir
-compilers: [:boundary] ++ Mix.compilers() ++ [:domain_actions],
-elixirc_options: [tracers: [Mix.Tasks.Compile.DomainActions]]
+compilers: [:boundary] ++ Mix.compilers() ++ [:domain_contract],
+elixirc_options: [tracers: [Mix.Tasks.Compile.DomainContract]]
 ```

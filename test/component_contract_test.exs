@@ -35,8 +35,8 @@ defmodule Domain.ComponentContractTest do
       use Mix.Project
       def project do
         [app: :component_fixture, version: "0.1.0",
-         compilers: [:boundary] ++ Mix.compilers() ++ [:domain_actions],
-         elixirc_options: [tracers: [Mix.Tasks.Compile.DomainActions]]]
+         compilers: [:boundary] ++ Mix.compilers() ++ [:domain_contract],
+         elixirc_options: [tracers: [Mix.Tasks.Compile.DomainContract]]]
       end
     end
     """)

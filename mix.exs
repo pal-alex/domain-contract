@@ -6,7 +6,7 @@ defmodule DomainContract.MixProject do
       app: :domain_contract,
       version: "3.0.2",
       elixir: "~> 1.18",
-      compilers: [:boundary] ++ Mix.compilers() ++ [:domain_actions],
+      compilers: [:boundary] ++ Mix.compilers() ++ [:domain_contract],
       preferred_cli_env: [verify: :test],
       aliases: [verify: ["format --check-formatted", "compile --warnings-as-errors", "test"]],
       deps: [

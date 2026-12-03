@@ -8,8 +8,8 @@ defmodule Domain do
   Keep that name stable while requests are outstanding.
   The adapter owns storage, delivery and the state used to apply the result.
 
-  Compile with Boundary and the `:domain_actions` Mix compiler after `:elixir`.
-  Add `Mix.Tasks.Compile.DomainActions` to the application's compilation tracers to include
+  Compile with Boundary and the `:domain_contract` Mix compiler after `:elixir`.
+  Add `Mix.Tasks.Compile.DomainContract` to the application's compilation tracers to include
   calls executed in module bodies. This checks static calls to implementations
   in the same Mix application. Use `--warnings-as-errors` for Boundary.
   """
@@ -34,8 +34,8 @@ defmodule Domain do
     compilers = Mix.Project.config()[:compilers] || []
 
     unless :boundary in compilers and
-             :domain_actions in Enum.drop_while(compilers, &(&1 != :elixir)) do
-      fail!(env, "enable :boundary and put :domain_actions after :elixir in the Mix compilers")
+             :domain_contract in Enum.drop_while(compilers, &(&1 != :elixir)) do
+      fail!(env, "enable :boundary and put :domain_contract after :elixir in the Mix compilers")
     end
   end
 
