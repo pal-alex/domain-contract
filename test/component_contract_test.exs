@@ -1,7 +1,12 @@
-defmodule Domain.ComponentContractTest do
+defmodule DomainContract.ComponentContractTest do
   use ExUnit.Case, async: false
 
   test "a component requires a single contract, model and renderer" do
+    for adapter <- [DomainContract.Component.Html, DomainContract.Component.Live] do
+      assert {:contract, 1} in adapter.__info__(:macros)
+      refute {:contract, 2} in adapter.__info__(:macros)
+    end
+
     contract = "contract do\nmodel do end\nrender &template/1\nend"
 
     for {body, message} <- [
@@ -14,7 +19,7 @@ defmodule Domain.ComponentContractTest do
       assert_raise CompileError, ~r/#{Regex.escape(message)}/, fn ->
         Code.compile_string("""
         defmodule Fixture.Incomplete do
-          use Domain.Component.Html
+          use DomainContract.Component.Html
           #{body}
           defp template(assigns), do: ~H|<p />|
         end
@@ -35,15 +40,15 @@ defmodule Domain.ComponentContractTest do
       use Mix.Project
       def project do
         [app: :component_fixture, version: "0.1.0",
-         compilers: [:boundary] ++ Mix.compilers() ++ [:domain_actions],
-         elixirc_options: [tracers: [Mix.Tasks.Compile.DomainActions]]]
+         compilers: [:boundary] ++ Mix.compilers() ++ [:domain_contract],
+         elixirc_options: [tracers: [Mix.Tasks.Compile.DomainContract]]]
       end
     end
     """)
 
     File.write!(Path.join(dir, "lib/draft.ex"), """
     defmodule Fixture.Draft do
-      def edit(value, model), do: %{model | text: value}
+      def edit(%{"text" => text}, socket), do: Phoenix.Component.assign(socket, :text, text)
       def label, do: "Draft"
       def address(id), do: "editor-" <> id
     end
@@ -52,20 +57,19 @@ defmodule Domain.ComponentContractTest do
     component = fn declarations, extra ->
       File.write!(Path.join(dir, "lib/editor.ex"), """
       defmodule Fixture.Editor do
-        use Domain.Component.Live
+        use DomainContract.Component.Live
         contract do
           model do
             attr :text, :string, default: ""
             attr :label, :string, via: &Fixture.Draft.label/0
           end
           render &template/1
-          event :edit_text, &Fixture.Draft.edit/2
+          event :change_text, &Fixture.Draft.edit/2
           action :id, &Fixture.Draft.address/1
-          command :load, &Fixture.Draft.edit/2
           #{declarations}
         end
         defp title(label), do: label
-        defp template(%{model: _} = assigns), do: ~H|<label>{title(@model.label)}<input name="edit_text" value={@model.text} phx-change="edit" phx-target={@myself} /></label>|
+        defp template(%{label: _, text: _} = assigns), do: ~H|<label>{title(@label)}<input name="text" value={@text} phx-change="change_text" phx-target={@myself} /></label>|
         #{extra}
       end
       """)
@@ -84,6 +88,10 @@ defmodule Domain.ComponentContractTest do
     assert code == 0, output
 
     for {extra, message} <- [
+          {"defp unclaimed(assigns), do: ~H|<aside>Undeclared</aside>|",
+           "needs a component contract"},
+          {"defp template(%{other: true} = assigns), do: ~H|<.live_component module={Fixture.Editor} id=\"extra\" />|",
+           "mount the component through its contracted .live entry"},
           {"def handle_event(\"other\", _, s), do: {:noreply, s}",
            "declare transitions instead of handle_event/3"},
           {"def update(%{other: _}, s), do: {:ok, s}", "declare transitions instead of update/2"},
@@ -107,13 +115,14 @@ defmodule Domain.ComponentContractTest do
     end
 
     for {declaration, message} <- [
-          {"action :load, &Fixture.Draft.edit/2", "conflicting action and command"},
-          {"event :edit_text, &Fixture.Draft.edit/2", "duplicate transition"},
-          {"command :missing, &Fixture.Draft.unknown/2", "undefined action target"},
+          {~s(event "change_text", &title/1), "duplicate transition"},
+          {"action :missing, &Fixture.Draft.unknown/2", "undefined action target"},
           {"render &template/1", "declare exactly one render"},
+          {"slot :text", "model attr :text is reserved"},
           {"event :missing, &missing/2", "expected defp missing/2"},
           {"action :missing, &title/2", "expected defp title/2"},
-          {"command :missing, &title/1", "expected a local function/2"},
+          {"command :load, &Fixture.Draft.edit/2", "invalid contract declaration: command"},
+          {"update &Fixture.Draft.edit/2", "invalid contract declaration: update"},
           {"defp helper(), do: :ok", "invalid contract declaration"}
         ] do
       component.(declaration, "")
@@ -126,8 +135,8 @@ defmodule Domain.ComponentContractTest do
     for {call, message} <- [
           {"Fixture.Draft.edit(value, model)", "bypasses its domain declaration"},
           {"Fixture.Draft.address({value, model})", "bypasses its domain declaration"},
-          {"Phoenix.LiveView.send_update(Fixture.Editor, id: value, domain_command: {:load, model})",
-           "use a declared command"}
+          {"Phoenix.LiveView.send_update(Fixture.Editor, id: value, text: model)",
+           "pass declared props"}
         ] do
       File.write!(Path.join(dir, "lib/neighbor.ex"), """
       defmodule Fixture.Neighbor do
@@ -141,7 +150,7 @@ defmodule Domain.ComponentContractTest do
 
     File.write!(Path.join(dir, "lib/neighbor.ex"), """
     defmodule Fixture.Neighbor do
-      def load(id, text), do: Fixture.Editor.load(Fixture.Editor.id(id), text)
+      def address(id), do: Fixture.Editor.id(id)
     end
     """)
 
@@ -151,58 +160,60 @@ defmodule Domain.ComponentContractTest do
     File.write!(Path.join(dir, "lib/view.ex"), """
     defmodule Fixture.View do
       use Phoenix.Component
-      def template(assigns), do: ~H|<input phx-change="edit" name="edit_text" value={@text} />|
+      def template(assigns), do: ~H|<input phx-change="change_text" name="text" value={@text} />|
     end
     """)
 
     panel = fn extra ->
       File.write!(Path.join(dir, "lib/panel.ex"), """
       defmodule Fixture.Panel do
-        use Domain.Component.Html
+        use DomainContract.Component.Html
         contract do
           model do
             attr :text, :string, default: ""
             attr :label, :string, via: &Fixture.Draft.label/0
           end
           render &Fixture.View.template/1
+          event :change_text, &Fixture.Draft.edit/2
           action :label, &Fixture.Draft.label/0
-          event :edit_text, &edit/2
-          event :reset, &reset/1
         end
-        defp edit(value, model), do: %{model | text: value}
-        defp reset(model), do: edit("", model)
         #{extra}
       end
       """)
     end
 
-    host = fn attachment ->
+    host = fn attachment, events ->
       File.write!(Path.join(dir, "lib/host.ex"), """
       defmodule Fixture.Host do
-        use Phoenix.LiveView
-        import Domain.Component.Html, only: [attach_html: 1]
+        use DomainContract.LiveView
         #{attachment}
-        def render(assigns), do: ~H|<Fixture.Panel.html text={@text} />|
+        contract do
+          model do
+            attr :text, :string, default: ""
+          end
+          render &template/1
+          mount &open/3
+          #{events}
+        end
+        defp open(_, _, socket), do: socket
+        defp template(assigns), do: ~H|<Fixture.Panel.html text={@text} />|
       end
       """)
     end
 
-    binding = "attach_html Fixture.Panel"
     panel.("")
-    host.(binding)
+    binding = "attach_html Fixture.Panel"
+    host.(binding, "")
     assert {output, code} = build.()
     assert code == 0, output
 
     for {extra, message} <- [
-          {"defp domain_event(_, _, socket), do: {:halt, socket}",
-           "declare transitions instead of domain_event/3"},
           {"def on_mount(_, _, _, s), do: {:cont, s}",
            "declare transitions instead of on_mount/4"},
           {"def html(:other), do: :other", "declare Fixture.Panel.html/1"},
-          {"defp domain_render(assigns), do: Fixture.View.template(assigns)",
-           "declare transitions instead of domain_render/1"},
-          {"action :other, &Fixture.Draft.address/1", "undefined function action/2"},
-          {"command :load, &Fixture.Draft.edit/2", "undefined function command/2"}
+          {"defp domain_contract_render(assigns), do: Fixture.View.template(assigns)",
+           "declare transitions instead of domain_contract_render/1"},
+          {"action :other, &Fixture.Draft.address/1", "undefined function action/2"}
         ] do
       panel.(extra)
       assert {error, 1} = build.()
@@ -211,18 +222,18 @@ defmodule Domain.ComponentContractTest do
 
     panel.("")
 
-    for {attachment, message} <- [
-          {"", "declare attach_html for Fixture.Panel"},
-          {"on_mount({Fixture.Panel, :domain_html})", "declare attach_html for Fixture.Panel"},
-          {"attach_html Fixture.Editor", "must be an Html component with events"},
-          {binding <> "\n" <> binding, "both handle"}
+    for {attachment, events, reason} <- [
+          {"", "", "declare attach_html for Fixture.Panel"},
+          {binding <> "\n" <> binding, "", "both handle"},
+          {binding, ~s(event "change_text", &Fixture.Draft.edit/2), "both handle"},
+          {"attach_html Fixture.Editor", "", "must declare an HTML event or async task"}
         ] do
-      host.(attachment)
+      host.(attachment, events)
       assert {error, 1} = build.()
-      assert error =~ message, error
+      assert error =~ reason, error
     end
 
-    host.(binding)
+    host.(binding, "")
 
     File.write!(Path.join(dir, "lib/neighbor.ex"), """
     defmodule Fixture.Neighbor do
@@ -233,6 +244,43 @@ defmodule Domain.ComponentContractTest do
     assert {error, 1} = build.()
     assert error =~ "bypasses its domain declaration", error
     File.rm!(Path.join(dir, "lib/neighbor.ex"))
+    assert {output, code} = build.()
+    assert code == 0, output
+
+    for {extra, message} <- [
+          {"use Phoenix.LiveView\ndef render(assigns), do: ~H|<main></main>|",
+           "Fixture.Stray.render/1 needs a component contract"},
+          {"use Phoenix.Component\ndefp fragment(assigns), do: ~H|<p>stray</p>|",
+           "Fixture.Stray.fragment/1 needs a component contract"},
+          {"defp fragment(value), do: Phoenix.HTML.raw(value)",
+           "Fixture.Stray.fragment/1 needs a component contract"},
+          {"def page(conn), do: Phoenix.Controller.html(conn, \"hello\")",
+           "Fixture.Stray.page/1 needs a component contract"}
+        ] do
+      File.write!(Path.join(dir, "lib/stray.ex"), "defmodule Fixture.Stray do\n#{extra}\nend")
+      assert {error, 1} = build.()
+      assert error =~ message, error
+    end
+
+    File.rm!(Path.join(dir, "lib/stray.ex"))
+    File.write!(Path.join(dir, "lib/orphan.html.heex"), "<aside>Orphan</aside>")
+    assert {error, 1} = build.()
+    assert error =~ "HEEx template needs a component contract", error
+
+    File.write!(Path.join(dir, "lib/stray.ex"), """
+    defmodule Fixture.Templates do
+      use Phoenix.Component
+      embed_templates "*"
+    end
+    defmodule Fixture.Stray do
+      use DomainContract.Component.Html
+      contract do
+        model do end
+        render &Fixture.Templates.orphan/1
+      end
+    end
+    """)
+
     assert {output, code} = build.()
     assert code == 0, output
   end

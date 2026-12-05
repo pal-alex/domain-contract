@@ -1,149 +1,223 @@
 defmodule DomainContract do
   @moduledoc """
-  Public modules own one inline contract. Consumers name modules and retain their
-  compiled requirements. Descriptions are review obligations, not semantic proofs.
-  Calls use lexical ownership and a scoped trusted runtime binding when provided.
+  Declares the public functions of a domain using literal function captures.
+
+  An action forwards its arguments to the named implementation. The capture
+  determines the public arity, including zero-argument actions.
+
+  A same-name capture such as `action :balance, &balance/1` declares a local public
+  implementation. A nested domain can use `boundary: :inherit` to keep its
+  enclosing Boundary while checking every local public definition.
+
+  Actions can be declared at module level or grouped in a `contract do` block.
+
+      contract do
+        action :parts, &Parts.select/1
+      end
+
+  Compile with Boundary and the `:domain_contract` Mix compiler after `:elixir`.
+  Add `Mix.Tasks.Compile.DomainContract` to the application's compilation tracers to include
+  calls executed in module bodies. This checks static calls to implementations
+  in the same Mix application. Use `--warnings-as-errors` for Boundary.
+
+  Set `domain_contract: [require_contracts: true, callbacks: [Application, GenServer]]` in a migrated Mix application
+  to check every production module under `lib`. A callback-only module may export the callbacks
+  of the behaviours explicitly listed for that application. A module that also owns domain actions can name that
+  behaviour explicitly, for example `use DomainContract, callbacks: GenServer`.
   """
-  @live_view_available :code.where_is_file(~c"phoenix_live_view.app") != :non_existing
 
   use Boundary,
-    top_level?: true,
-    type: :strict,
-    deps:
-      [Spark, Jason, Mix, Elixir.Domain] ++
-        if(@live_view_available,
-          do: [Phoenix.Component, Phoenix.LiveView],
-          else: []
-        ),
     exports: [
-      Artifact,
-      Architecture,
-      Compatibility,
-      Context,
-      {Dsl, []},
-      {Compiler, []},
-      Fragment,
-      Implementation,
-      Info,
-      InvocationError,
-      Reference,
-      Schemas,
-      SchemaStore,
-      Runtime,
-      Source,
-      Stub,
-      UI,
-      Upgrade,
-      Owned,
-      Domain,
-      Entity,
-      Field,
-      Operation,
-      DeclarationReference,
-      UI.Message
+      Action,
+      Component,
+      Component.Live,
+      Component.Html,
+      Component.Model,
+      Internal,
+      LiveView
     ]
 
-  use Spark.Dsl, default_extensions: [extensions: [DomainContract.Dsl]]
-
-  # Umbrella apps share a build directory but can resolve different optional dependencies.
-  @doc false
-  def __mix_recompile__? do
-    @live_view_available != (:code.where_is_file(~c"phoenix_live_view.app") != :non_existing)
-  end
-
   defmacro __using__(options) do
-    {entry, options} = Keyword.pop(options, :entry)
-    code = super(options)
+    check_compiler!(__CALLER__)
+    {callbacks, options} = Keyword.pop(options, :callbacks)
+    {boundary, options} = Keyword.pop(options, :boundary)
 
-    entry_module =
-      case entry do
-        {module, options} when is_list(options) -> module
-        module -> module
+    if boundary not in [nil, :inherit] or (boundary == :inherit and options != []),
+      do: fail!(__CALLER__, "an inherited boundary takes no Boundary options")
+
+    declaration = unless boundary == :inherit, do: quote(do: use(Boundary, unquote(options)))
+
+    quote do
+      unquote(declaration)
+      import DomainContract, only: [action: 2, contract: 1]
+      Module.register_attribute(__MODULE__, :domain_contract_declarations, persist: true)
+      @domain_contract_declarations %{}
+      @domain_contract_callback_behaviour unquote(callbacks)
+      @after_compile DomainContract
+    end
+  end
+
+  @doc "Groups action declarations and their specs in the calling module."
+  defmacro contract(do: declarations), do: declarations
+
+  @doc false
+  def check_compiler!(env) do
+    Module.put_attribute(env.module, :external_resource, Mix.Project.project_file())
+    compilers = Mix.Project.config()[:compilers] || []
+
+    unless :boundary in compilers and
+             :domain_contract in Enum.drop_while(compilers, &(&1 != :elixir)) do
+      fail!(env, "enable :boundary and put :domain_contract after :elixir in the Mix compilers")
+    end
+  end
+
+  # An implementation already owned by the domain needs no forwarding function.
+  defmacro action(name, {:&, _, [{:/, _, [{name, _, context}, arity]}]})
+           when is_atom(name) and is_atom(context) and is_integer(arity) and arity in 0..255 do
+    quote do
+      DomainContract.register!(__ENV__, unquote(name), {nil, unquote(name), unquote(arity)})
+    end
+  end
+
+  defmacro action(name, capture) when is_atom(name) do
+    {target, check} = target!(capture, :any, __CALLER__)
+
+    quote do
+      unquote(check)
+      DomainContract.register!(__ENV__, unquote(name), unquote(Macro.escape(target)))
+      unquote(forward(name, target))
+    end
+  end
+
+  @doc false
+  def forward(name, {_, _, arity} = target) do
+    args = Macro.generate_arguments(arity, __MODULE__)
+    call = call(target, args)
+
+    quote do
+      def unquote(name)(unquote_splicing(args)), do: unquote(call)
+    end
+  end
+
+  @doc false
+  def call({nil, name, _arity}, args), do: {name, [], args}
+
+  def call({module, name, _arity}, args),
+    do: declared(quote(do: unquote(module).unquote(name)(unquote_splicing(args))))
+
+  # Mark only references emitted from a validated declaration. The compiler can
+  # still distinguish a handwritten call in the very same function.
+  @doc false
+  def declared({form, meta, args}),
+    do: {form, Keyword.put(meta, :domain_contract_ref, true), args}
+
+  @doc false
+  def target!({:&, _, [{:/, _, [{{:., _, [module, fun]}, _, []}, arity]}]}, expected, env)
+      when is_atom(fun) and is_integer(arity) and arity in 0..255 and expected in [:any, arity] do
+    mod = Macro.expand(module, env)
+    unless is_atom(mod), do: fail!(env, "expected a named module in &Module.function/#{arity}")
+
+    check =
+      quote do
+        require unquote(mod)
+        DomainContract.check_export!(__ENV__, unquote(mod), unquote(fun), unquote(arity))
       end
 
-    dependency = if entry_module, do: quote(do: require(unquote(entry_module)))
-
-    quote do
-      unquote(dependency)
-      DomainContract.Compiler.capture_boundary(__MODULE__)
-      unquote(code)
-      @domain_contract_entry unquote(entry)
-      @domain_contract_spark_options @opts
-      DomainContract.Compiler.isolate_callbacks(__MODULE__)
-    end
+    {{mod, fun, arity}, check}
   end
 
-  @impl true
-  def handle_opts(_options) do
-    quote do
-      @behaviour DomainContract.Implementation
-      require DomainContract
-      require DomainContract.UI
-      Module.register_attribute(__MODULE__, :domain_contract_definitions, accumulate: true)
-      Module.register_attribute(__MODULE__, :domain_contract_calls, accumulate: true)
-      @on_definition {DomainContract.Implementation, :on_definition}
-      @before_compile DomainContract.Compiler
-    end
+  def target!(_, :any, env), do: fail!(env, "expected a literal &Module.function/arity")
+
+  def target!(_, arity, env), do: fail!(env, "expected a literal &Module.function/#{arity}")
+
+  @doc false
+  def check_export!(env, module, name, arity) do
+    unless function_exported?(module, name, arity),
+      do: fail!(env, "undefined action target #{inspect(module)}.#{name}/#{arity}")
   end
 
-  @doc "Calls a declared public module using lexical ownership and the current context."
-  defmacro call(target, operation, input) do
-    owner = DomainContract.Owned.owner(__CALLER__)
+  @doc false
+  def register!(env, name, {_, _, arity} = target) do
+    signature = {name, arity}
+    actions = Module.get_attribute(env.module, :domain_contract_declarations)
 
-    checked? =
-      Module.has_attribute?(__CALLER__.module, :domain_contract_owner) or
-        Module.has_attribute?(__CALLER__.module, :domain_contract_declared)
+    if Map.has_key?(actions, signature) or
+         (elem(target, 0) != nil and Module.defines?(env.module, signature)),
+       do: fail!(env, "duplicate action #{inspect(env.module)}.#{name}/#{arity}")
 
-    edge = DomainContract.Owned.record(__CALLER__, target, :operations, operation, input)
-    # Older entries pass the original lexical owner to their Runtime.
-    caller =
-      if checked? and edge == :recorded do
-        quote do
-          case context do
-            %{domain_contract: %{compiled_owner: unquote(owner)}} -> {:compiled, unquote(owner)}
-            _ -> unquote(owner)
-          end
+    Module.put_attribute(
+      env.module,
+      :domain_contract_declarations,
+      Map.put(actions, signature, target)
+    )
+  end
+
+  @doc false
+  def __after_compile__(env, _bytecode) do
+    declared = declared_functions!(env)
+    behaviour = Module.get_attribute(env.module, :domain_contract_callback_behaviour)
+
+    callbacks =
+      if behaviour do
+        unless behaviour in Module.get_attribute(env.module, :behaviour, []) do
+          fail!(env, "expected #{inspect(env.module)} to implement #{inspect(behaviour)}")
         end
+
+        for signature <- Module.definitions_in(env.module, :def),
+            {:v1, :def, meta, _} = Module.get_definition(env.module, signature),
+            callback?(signature, meta, [behaviour]),
+            do: signature
       else
-        owner
+        []
       end
 
-    quote do
-      context = DomainContract.Context.current()
-
-      DomainContract.Runtime.invoke(
-        unquote(caller),
-        unquote(target),
-        unquote(operation),
-        unquote(input),
-        context
-      )
-    end
+    check_public!(env, declared ++ callbacks)
   end
 
-  @doc "Calls a declared operation and returns its successful value, raising on failure."
-  defmacro call!(target, operation, input) do
-    quote do
-      case DomainContract.call(unquote(target), unquote(operation), unquote(input)) do
-        {:ok, value} -> value
-        {:error, reason} -> raise "domain operation failed: #{inspect(reason)}"
+  @doc false
+  def declared_functions!(env) do
+    declarations = Module.get_attribute(env.module, :domain_contract_declarations)
+
+    for {signature = {name, arity}, {nil, _, _}} <- declarations,
+        not Module.defines?(env.module, signature, :def) do
+      fail!(env, "missing local action #{inspect(env.module)}.#{name}/#{arity}")
+    end
+
+    Map.keys(declarations)
+  end
+
+  @doc false
+  def callback?(signature, meta, behaviours) do
+    Enum.any?(behaviours, fn behaviour ->
+      # Frameworks also generate entry points such as GenServer.child_spec/1.
+      meta[:context] == behaviour or signature in behaviour.behaviour_info(:callbacks)
+    end)
+  end
+
+  @doc false
+  def check_public!(env, allowed) do
+    extra = Module.definitions_in(env.module, :def) -- allowed
+
+    for {name, arity} = definition <- extra ++ Module.definitions_in(env.module, :defmacro) do
+      {:v1, _, meta, _} = Module.get_definition(env.module, definition)
+
+      unless reflection?(name, meta) do
+        fail!(
+          %{env | line: meta[:line] || env.line},
+          "declare #{inspect(env.module)}.#{name}/#{arity} with action/2"
+        )
       end
     end
   end
 
-  @doc "Explicit trusted-context form for runtimes with captured execution contexts."
-  def invoke(context, target, operation, input) do
-    DomainContract.Runtime.invoke(:context, target, operation, input, context)
+  @doc false
+  def reflection?(name, meta) do
+    text = Atom.to_string(name)
+
+    not is_nil(meta[:context]) and String.starts_with?(text, "__") and
+      String.ends_with?(text, "__")
   end
 
-  @doc "Validates incoming input using the external caller’s selected contract."
-  def invoke_external(context, target, operation, input) do
-    case DomainContract.Runtime.dispatch(:context, target, operation, input, context) do
-      {:failure, reason} -> {:error, reason}
-      result -> result
-    end
-  end
-
-  @doc "Binds a trusted context for this process and restores the previous binding, including on errors."
-  def with_context(context, function), do: DomainContract.Context.bind(context, function)
+  defp fail!(env, message),
+    do: raise(CompileError, file: env.file, line: env.line, description: message)
 end

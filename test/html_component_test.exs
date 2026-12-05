@@ -1,90 +1,127 @@
-defmodule Domain.HtmlComponentTest do
-  use ExUnit.Case, async: true
-  alias Phoenix.LiveView.{Lifecycle, Socket}
-  import Phoenix.Component, only: [assign: 2]
-  import Phoenix.LiveViewTest, only: [render_component: 2]
-
-  defmodule Draft do
-    use Phoenix.Component
-    def template(assigns), do: ~H"<label>{@summary}</label>"
-    def edit(value, %{summary: summary} = model), do: %{model | text: summary <> value}
-    def clear(model), do: %{model | text: ""}
-    def overwrite(model), do: %{model | locale: "unexpected"}
-    def summary(locale, text), do: "#{locale}:#{text}"
-  end
+defmodule DomainContract.HtmlComponentTest do
+  use ExUnit.Case, async: false
+  import Phoenix.ConnTest, only: [build_conn: 0]
+  import Phoenix.LiveViewTest
 
   defmodule Editor do
-    use Domain.Component.Html
+    use DomainContract.Component.Html
 
     contract do
       model do
-        attr(:locale, :string, prop: true, default: "en")
-        attr(:text, :string, default: "")
-        attr(:summary, :string, from: [:locale, :text], via: &Draft.summary/2)
+        attr(:text, :string, prop: true)
       end
 
-      render &Draft.template/1
-      event :edit_text, &Draft.edit/2
-      event :clear, &Draft.clear/1
-      event :overwrite, &Draft.overwrite/1
+      event :change_text, &change/2
+      event "clear_text", &clear/1
+      async :read, &read/3
+      render &template/1
+    end
+
+    defp change(%{"text" => text}, socket),
+      do: {:reply, %{saved: true}, assign(socket, :text, text)}
+
+    defp change(%{"field" => field}, socket), do: assign(socket, field, "unexpected")
+    defp change(%{"result" => result}, _socket), do: result
+    defp clear(socket), do: assign(socket, :text, "")
+    defp read({:read, id}, {:ok, result}, socket), do: assign(socket, :text, id <> result)
+
+    defp template(assigns) do
+      ~H"""
+      <form id="draft" phx-change="change_text">
+        <input name="text" value={@text} />
+      </form>
+      """
     end
   end
 
-  defmodule Host do
-    use Phoenix.LiveView
-    import Domain.Component.Html, only: [attach_html: 1]
+  defmodule Page do
+    use DomainContract.LiveView
     attach_html Editor
-    def render(assigns), do: ~H"<Editor.html text={@text} />"
+
+    contract do
+      model do
+        attr(:text, :string, default: "")
+        attr(:refreshes, :integer, default: 0)
+      end
+
+      mount &open/3
+      event :load, &load/1
+      info :timeline_changed, &refresh/1
+      render &template/1
+    end
+
+    defp open(_, _, socket), do: socket
+    defp load(socket), do: start_async(socket, {:read, "item"}, fn -> "42" end)
+    defp refresh(socket), do: assign(socket, :refreshes, socket.assigns.refreshes + 1)
+
+    defp template(assigns) do
+      ~H"""
+      <Editor.html text={@text} />
+      <button id="load" phx-click="load">Load</button>
+      <output id="refreshes">{@refreshes}</output>
+      """
+    end
+  end
+
+  defmodule Endpoint do
+    use Phoenix.Endpoint, otp_app: :domain_contract
+    socket("/live", Phoenix.LiveView.Socket)
+  end
+
+  @endpoint Endpoint
+
+  test "attach_html installs named browser and async hooks in the mounted owner" do
+    Application.put_env(:domain_contract, Endpoint,
+      secret_key_base: String.duplicate("a", 64),
+      live_view: [signing_salt: "domain-actions-events"],
+      pubsub_server: __MODULE__.PubSub,
+      server: false
+    )
+
+    on_exit(fn -> Application.delete_env(:domain_contract, Endpoint) end)
+    start_supervised!({Phoenix.PubSub, name: __MODULE__.PubSub})
+    start_supervised!(Endpoint)
+
+    {:ok, view, _} = live_isolated(build_conn(), Page)
+    view |> form("#draft", text: "saved") |> render_change()
+    assert has_element?(view, "#draft input[value=saved]")
+
+    view |> element("#load") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#draft input[value=item42]")
+
+    send(view.pid, :timeline_changed)
+    assert has_element?(view, "#refreshes", "1")
   end
 
   test "the Html wrapper skips an unchanged HEEx subtree" do
-    rendered = Editor.html(%{locale: "en", text: "same", __changed__: %{}})
+    rendered = Editor.html(%{text: "same", __changed__: %{}})
     assert rendered.dynamic.(true) == [nil]
   end
 
-  test "the hook projects the current host model and only updates its declared state" do
-    socket = %Socket{view: Host, private: %{lifecycle: %Lifecycle{}}}
-    {:cont, socket} = Editor.on_mount(:domain_html, %{}, %{}, socket)
-    socket = assign(socket, text: "a", unrelated: :keep)
-    assert {:cont, ^socket} = Lifecycle.handle_event("edit", %{"_target" => ["other"]}, socket)
+  test "attached hooks consume matching names, check the owner model, and continue for other names" do
+    alias Phoenix.LiveView.{Lifecycle, Socket}
+    socket = %Socket{view: Page, private: %{lifecycle: Page.__live__().lifecycle}}
+    {:cont, socket} = Lifecycle.mount(%{}, %{}, socket)
+    {:ok, socket} = Page.mount(%{}, %{}, socket)
+    assert {:cont, ^socket} = Lifecycle.handle_event("unknown", %{}, socket)
+    assert {:cont, ^socket} = Lifecycle.handle_async(:other, {:ok, 1}, socket)
 
-    assert {:halt, ^socket} =
-             Lifecycle.handle_event(
-               "edit",
-               %{"_target" => ["edit_text"], "edit_text" => []},
-               socket
-             )
+    assert {:halt, %{saved: true}, saved} =
+             Lifecycle.handle_event("change_text", %{"text" => "x"}, socket)
 
-    assert {:cont, ^socket} = Lifecycle.handle_event("another_event", %{}, socket)
+    assert saved.assigns.text == "x"
+    assert {:halt, cleared} = Lifecycle.handle_event("clear_text", %{}, saved)
+    assert cleared.assigns.text == ""
 
-    assert {:halt, socket} =
-             Lifecycle.handle_event(
-               "edit",
-               %{"_target" => ["edit_text"], "edit_text" => "!", "unrelated" => "fake"},
-               socket
-             )
-
-    assert socket.assigns.text == "en:a!"
-    assert socket.assigns.unrelated == :keep
-    refute Map.has_key?(socket.assigns, :summary)
-    assert render_component(&Editor.html/1, text: socket.assigns.text) =~ "en:en:a!"
-
-    socket = assign(socket, text: "new", locale: "ru")
-
-    assert {:halt, socket} =
-             Lifecycle.handle_event(
-               "edit",
-               %{"_target" => ["edit_text"], "edit_text" => "?"},
-               socket
-             )
-
-    assert socket.assigns.text == "ru:new?"
-
-    assert_raise ArgumentError, ~r/read-only attrs/, fn ->
-      Lifecycle.handle_event("overwrite", %{}, socket)
+    assert_raise ArgumentError, ~r/declared local fields/, fn ->
+      Lifecycle.handle_event("change_text", %{"field" => :outside}, socket)
     end
 
-    assert {:halt, socket} = Lifecycle.handle_event("clear", %{"text" => "ignored"}, socket)
-    assert socket.assigns.text == ""
+    assert_raise FunctionClauseError, fn -> Lifecycle.handle_event("change_text", %{}, socket) end
+
+    assert_raise CaseClauseError, fn ->
+      Lifecycle.handle_event("change_text", %{"result" => :unhandled}, socket)
+    end
   end
 end
