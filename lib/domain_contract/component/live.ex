@@ -19,7 +19,9 @@ defmodule DomainContract.Component.Live do
   the arity of its target. Additional public helpers must be declared.
   Use `defp` for component-local functions.
 
-  The parent supplies props and slots through `.live`. On subsequent renders
+  The parent supplies props and slots through `.live`. A declared `mount &open/1` runs
+  once per instance, after its first props, slots and model fields are available and
+  before its first render. On subsequent renders
   the component keeps its local fields and recomputes affected derived fields.
 
   Use `async :task, &finish/3` for a named task. Handlers return a socket. A socket event may also return
@@ -72,21 +74,21 @@ defmodule DomainContract.Component.Live do
     prop_pattern = {:%{}, [], Enum.map(inputs, &{&1, {:_, [], __MODULE__}})}
 
     mount =
-      for {:mount, :mount, target} <- contract.declarations do
-        quote do
-          @impl true
-          def mount(socket) do
-            socket = domain_contract_defaults(socket)
+      case List.keyfind(contract.declarations, :mount, 0) do
+        nil ->
+          quote(do: socket)
 
-            unquote(
-              Socket.finish(
-                DomainContract.call(target, [quote(do: socket)]),
-                :ok,
-                quote(do: socket)
+        {:mount, :mount, target} ->
+          quote do
+            if Map.has_key?(previous, :id) do
+              socket
+            else
+              __domain_contract_transition__(
+                socket,
+                unquote(DomainContract.call(target, [quote(do: socket)]))
               )
-            )
+            end
           end
-        end
       end
 
     uploads =
@@ -109,15 +111,15 @@ defmodule DomainContract.Component.Live do
       @impl true
       def render(assigns), do: unquote(DomainContract.call(render, [quote(do: assigns)]))
       unquote(Socket.model(contract))
-      unquote_splicing(mount)
       unquote_splicing(uploads)
 
       @impl true
-      def update(unquote(prop_pattern) = input, socket)
+      def update(unquote(prop_pattern) = input, %Phoenix.LiveView.Socket{} = socket)
           when map_size(input) == unquote(length(inputs)) do
-        socket = domain_contract_defaults(socket)
-        next = assign(socket, input)
-        {:ok, domain_contract_finish(next, next, socket.assigns)}
+        previous = socket.assigns
+        next = socket |> domain_contract_defaults() |> assign(input)
+        socket = domain_contract_finish(next, next, previous)
+        {:ok, unquote(mount)}
       end
 
       unquote(Socket.routes(contract.declarations))

@@ -21,7 +21,7 @@ defmodule DomainContract.Component.Socket do
           for field <- defaults do
             quote do
               socket =
-                if Map.has_key?(socket.assigns, unquote(field.name)),
+                if Map.has_key?(Map.fetch!(socket, :assigns), unquote(field.name)),
                   do: socket,
                   else: assign(socket, unquote(field.name), unquote(field.default))
             end
@@ -32,10 +32,14 @@ defmodule DomainContract.Component.Socket do
       end
 
       @doc false
-      def __domain_contract_transition__(before, next),
+      def __domain_contract_transition__(%Phoenix.LiveView.Socket{} = before, next),
         do: domain_contract_finish(before, next, before.assigns)
 
-      defp domain_contract_finish(before, %Phoenix.LiveView.Socket{} = next, previous) do
+      defp domain_contract_finish(
+             %Phoenix.LiveView.Socket{} = before,
+             %Phoenix.LiveView.Socket{} = next,
+             previous
+           ) do
         _ = previous
 
         writable =

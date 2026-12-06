@@ -106,8 +106,15 @@ defmodule DomainContract.LiveView do
 
         unquote_splicing(params)
         unquote(Socket.routes(page.declarations))
+
+        unquote_splicing(
+          for field <- page.fields, field.kind == :prop, do: Component.Model.phoenix_attr(field)
+        )
+
         @impl true
-        def render(assigns), do: unquote(DomainContract.call(page.render, [quote(do: assigns)]))
+        Phoenix.Component.Declarative.def render(assigns) do
+          unquote(DomainContract.call(page.render, [quote(do: assigns)]))
+        end
       end
 
     Component.define(page, adapter, env)

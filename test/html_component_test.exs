@@ -63,6 +63,55 @@ defmodule DomainContract.HtmlComponentTest do
     end
   end
 
+  defmodule Draft do
+    use DomainContract.Component.Live
+
+    contract do
+      model do
+        attr(:title, :string, prop: true)
+        attr(:heading, :string, from: [:title], via: &String.upcase/1)
+        attr(:text, :string, default: "")
+      end
+
+      mount &open/1
+      event :edit, &edit/1
+      render &template/1
+    end
+
+    defp open(%{assigns: %{id: id, title: title, heading: heading, text: ""}} = socket),
+      do: assign(socket, :text, Enum.join([id, title, heading], "/"))
+
+    defp edit(socket), do: assign(socket, :text, "my draft")
+
+    defp template(assigns) do
+      ~H"""
+      <button id={@id} phx-click="edit" phx-target={@myself}>{@heading} | {@text}</button>
+      """
+    end
+  end
+
+  defmodule DraftPage do
+    use DomainContract.LiveView
+
+    contract do
+      model do
+        attr(:draft_id, :string, default: "one")
+        attr(:title, :string, default: "first")
+      end
+
+      mount &open/3
+      event :present, &present/2
+      render &template/1
+    end
+
+    defp open(_, _, socket), do: socket
+
+    defp present(%{"id" => id, "title" => title}, socket),
+      do: assign(socket, draft_id: id, title: title)
+
+    defp template(assigns), do: ~H|<Draft.live id={@draft_id} title={@title} />|
+  end
+
   defmodule Endpoint do
     use Phoenix.Endpoint, otp_app: :domain_contract
     socket("/live", Phoenix.LiveView.Socket)
@@ -70,7 +119,7 @@ defmodule DomainContract.HtmlComponentTest do
 
   @endpoint Endpoint
 
-  test "attach_html installs named browser and async hooks in the mounted owner" do
+  defp start_endpoint! do
     Application.put_env(:domain_contract, Endpoint,
       secret_key_base: String.duplicate("a", 64),
       live_view: [signing_salt: "domain-actions-events"],
@@ -81,7 +130,21 @@ defmodule DomainContract.HtmlComponentTest do
     on_exit(fn -> Application.delete_env(:domain_contract, Endpoint) end)
     start_supervised!({Phoenix.PubSub, name: __MODULE__.PubSub})
     start_supervised!(Endpoint)
+  end
 
+  test "mount sees initial props and derived fields once per component instance" do
+    start_endpoint!()
+    {:ok, view, _} = live_isolated(build_conn(), DraftPage)
+    assert has_element?(view, "#one", "FIRST | one/first/FIRST")
+    view |> element("#one") |> render_click()
+    render_click(view, "present", %{"id" => "one", "title" => "next"})
+    assert has_element?(view, "#one", "NEXT | my draft")
+    render_click(view, "present", %{"id" => "two", "title" => "new"})
+    assert has_element?(view, "#two", "NEW | two/new/NEW")
+  end
+
+  test "attach_html installs named browser and async hooks in the mounted owner" do
+    start_endpoint!()
     {:ok, view, _} = live_isolated(build_conn(), Page)
     view |> form("#draft", text: "saved") |> render_change()
     assert has_element?(view, "#draft input[value=saved]")

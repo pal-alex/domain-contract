@@ -69,7 +69,11 @@ defmodule DomainContract.Component.Html do
     env = __CALLER__
     {child, _routes} = attachment!(component, env, :live_view)
 
-    quote do: Phoenix.LiveView.on_mount({unquote(child), :domain_contract_html})
+    quote do
+      Phoenix.LiveView.on_mount(
+        {unquote(child), {:domain_contract_html, &__MODULE__.__domain_contract_transition__/2}}
+      )
+    end
   end
 
   @doc false
@@ -119,6 +123,11 @@ defmodule DomainContract.Component.Html do
 
   @doc false
   def install(socket, child, routes, owner, wrap) do
+    transition = quote(do: &unquote(owner).__domain_contract_transition__/2)
+    install_hooks(socket, child, routes, transition, wrap)
+  end
+
+  defp install_hooks(socket, child, routes, transition, wrap) do
     routes
     |> Enum.map(fn
       {:event, _} -> :handle_event
@@ -133,10 +142,10 @@ defmodule DomainContract.Component.Html do
               {:cont, socket}
 
             {:halt, next} ->
-              {:halt, unquote(owner).__domain_contract_transition__(socket, next)}
+              {:halt, unquote(transition).(socket, next)}
 
             {:halt, reply, next} ->
-              {:halt, reply, unquote(owner).__domain_contract_transition__(socket, next)}
+              {:halt, reply, unquote(transition).(socket, next)}
           end
         end
 
@@ -160,14 +169,20 @@ defmodule DomainContract.Component.Html do
 
     if routes != [] do
       installed =
-        install(quote(do: socket), child, routes, quote(do: owner), &Function.identity/1)
+        install_hooks(
+          quote(do: socket),
+          child,
+          routes,
+          quote(do: transition),
+          &Function.identity/1
+        )
 
       quote do
         Module.register_attribute(__MODULE__, :domain_contract_html_contract, persist: true)
         @domain_contract_html_contract unquote(Macro.escape(routes))
         unquote(DomainContract.Component.Socket.routes(declarations, :html))
 
-        def on_mount(:domain_contract_html, _params, _session, %{view: owner} = socket),
+        def on_mount({:domain_contract_html, transition}, _params, _session, socket),
           do: {:cont, unquote(installed)}
       end
     end
