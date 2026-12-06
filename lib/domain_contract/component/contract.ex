@@ -115,6 +115,15 @@ defmodule DomainContract.Component.Contract do
   defp operation!({:mount, meta, [capture]}, :live, env),
     do: DomainContract.Component.Socket.target!(:mount, :mount, capture, 1, at(env, meta))
 
+  defp operation!({:update, meta, [capture]}, :live, env),
+    do: DomainContract.Component.Socket.target!(:update, :update, capture, 2, at(env, meta))
+
+  defp operation!({:notification, meta, [name, capture]}, :live, env)
+       when is_atom(name) or is_binary(name) do
+    wire = if is_atom(name), do: Atom.to_string(name), else: name
+    DomainContract.Component.Socket.target!(:notification, wire, capture, 2, at(env, meta))
+  end
+
   defp operation!({kind, meta, [_, _]} = form, _, env) when kind in [:event, :async],
     do: DomainContract.Component.Socket.route!(form, at(env, meta))
 

@@ -105,7 +105,13 @@ defmodule DomainContract.ComponentContractTest do
           {"event :missing, &missing/2", "expected defp missing/2"},
           {"action :missing, &title/2", "expected defp title/2"},
           {"command :load, &Fixture.Draft.edit/2", "invalid contract declaration: command"},
-          {"update &Fixture.Draft.edit/2", "invalid contract declaration: update"},
+          {"update &title/1", "expected a local function/2"},
+          {"notification :saved, &Fixture.Draft.label/0", "function/2"},
+          {"notification 7, &Fixture.Draft.edit/2", "invalid contract declaration: notification"},
+          {"notification :saved, &missing/2", "expected defp missing/2"},
+          {"notification :saved, &Fixture.Draft.edit/2\nnotification \"saved\", &Fixture.Draft.edit/2",
+           "duplicate transition"},
+          {"update &Fixture.Draft.edit/2\nupdate &Fixture.Draft.edit/2", "duplicate transition"},
           {"defp helper(), do: :ok", "invalid contract declaration"}
         ] do
       component.(declaration, "")
@@ -113,12 +119,18 @@ defmodule DomainContract.ComponentContractTest do
       assert error =~ message, error
     end
 
-    component.("", "")
+    component.("notification :saved, &Fixture.Draft.edit/2\nupdate &Fixture.Draft.edit/2", "")
 
     for {call, message} <- [
           {"Fixture.Draft.edit(value, model)", "bypasses its domain declaration"},
           {"Fixture.Draft.address({value, model})", "bypasses its domain declaration"},
           {"Phoenix.LiveView.send_update(Fixture.Editor, id: value, text: model)",
+           "pass declared props"},
+          {"Phoenix.LiveView.send_update(Fixture.Editor, id: value, notification: :unknown, payload: model)",
+           "send a declared notification"},
+          {"Phoenix.LiveView.send_update_after(Fixture.Editor, [id: value, command: :saved, payload: model], 10)",
+           "send a declared notification"},
+          {"Phoenix.LiveView.send_update(Fixture.Editor, id: value, notification: :saved, payload: model, text: value)",
            "pass declared props"}
         ] do
       File.write!(Path.join(dir, "lib/neighbor.ex"), """
@@ -134,6 +146,8 @@ defmodule DomainContract.ComponentContractTest do
     File.write!(Path.join(dir, "lib/neighbor.ex"), """
     defmodule Fixture.Neighbor do
       def address(id), do: Fixture.Editor.id(id)
+      def notify(id, value), do: Phoenix.LiveView.send_update(Fixture.Editor, id: id, notification: :saved, payload: value)
+      def notify_later(pid, id, value), do: Phoenix.LiveView.send_update_after(pid, Fixture.Editor, %{id: id, notification: "saved", payload: value}, 10)
     end
     """)
 

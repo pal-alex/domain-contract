@@ -20,7 +20,7 @@ def project do
     elixirc_options: [tracers: [Mix.Tasks.Compile.DomainContract]],
     deps: [
       {:boundary, "~> 0.11", runtime: false},
-      {:domain_contract, github: "pal-alex/domain-contract", tag: "v4.0.0", runtime: false}
+      {:domain_contract, github: "pal-alex/domain-contract", tag: "v4.1.0", runtime: false}
     ]
   ]
 end
@@ -105,6 +105,36 @@ end
 the owner's socket at mount. The owner checks changes to its model. An
 `event` handler receives the socket, or the browser params and socket for
 a two-argument capture. It can return a socket or `{:reply, payload, socket}`.
+
+### Parent updates and server notifications
+
+In a `DomainContract.Component.Live` contract, either callback is optional.
+
+```elixir
+update &reconcile/2
+notification :draft_saved, &on_saved/2
+```
+
+For each ordinary parent update, including the first, the adapter installs the
+props and slots from `.live` and fills missing local defaults. On the first
+update it runs the declared mount, then calls `reconcile(previous_assigns, socket)`.
+Use `Map.has_key?(previous_assigns, :id)` to distinguish later updates. Both
+handlers return a socket. With `update` declared, derived builders run after
+reconciliation and use the final prop and local values. Derived fields are
+absent on the first callback and retain their previous values during later
+callbacks. Without `update`, mount can read the initial derived fields.
+
+Send a notification to an existing instance using its module and ID.
+
+```elixir
+Phoenix.LiveView.send_update(Editor, id: id, notification: "draft_saved", payload: draft)
+```
+
+The adapter passes `draft` and the current socket to `on_saved/2`. It checks
+the returned socket and refreshes affected derived fields. Only ordinary parent
+updates run `reconcile/2`. Atom and string names are equivalent. For a literal
+contracted module in the same application, use the three envelope keys and a
+literal declared name on direct `send_update` and `send_update_after` calls.
 
 ## Upgrading from 3.x
 

@@ -1,5 +1,7 @@
 declarations = [
   mount: 1,
+  update: 1,
+  notification: 2,
   render: 1,
   info: 2,
   action: 2,

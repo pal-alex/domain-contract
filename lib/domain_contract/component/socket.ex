@@ -35,13 +35,10 @@ defmodule DomainContract.Component.Socket do
       def __domain_contract_transition__(%Phoenix.LiveView.Socket{} = before, next),
         do: domain_contract_finish(before, next, before.assigns)
 
-      defp domain_contract_finish(
+      defp domain_contract_validate(
              %Phoenix.LiveView.Socket{} = before,
-             %Phoenix.LiveView.Socket{} = next,
-             previous
+             %Phoenix.LiveView.Socket{} = next
            ) do
-        _ = previous
-
         writable =
           unquote(
             [:__changed__, :flash | locals] ++
@@ -88,6 +85,13 @@ defmodule DomainContract.Component.Socket do
 
         unless Enum.all?(unquote(locals), &Map.has_key?(next.assigns, &1)),
           do: raise(ArgumentError, "#{inspect(__MODULE__)} must preserve declared model fields")
+
+        next
+      end
+
+      defp domain_contract_finish(before, next, previous) do
+        next = domain_contract_validate(before, next)
+        _ = previous
 
         unquote(
           if derived == [] do
