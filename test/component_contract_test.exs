@@ -33,18 +33,7 @@ defmodule DomainContract.ComponentContractTest do
     tmp_dir: dir
   } do
     on_exit(fn -> File.rm_rf!(dir) end)
-    File.mkdir_p!(Path.join(dir, "lib"))
-
-    File.write!(Path.join(dir, "mix.exs"), """
-    defmodule Fixture.MixProject do
-      use Mix.Project
-      def project do
-        [app: :component_fixture, version: "0.1.0",
-         compilers: [:boundary] ++ Mix.compilers() ++ [:domain_contract],
-         elixirc_options: [tracers: [Mix.Tasks.Compile.DomainContract]]]
-      end
-    end
-    """)
+    project(dir, [])
 
     File.write!(Path.join(dir, "lib/draft.ex"), """
     defmodule Fixture.Draft do
@@ -75,13 +64,7 @@ defmodule DomainContract.ComponentContractTest do
       """)
     end
 
-    build = fn ->
-      System.cmd("mix", ["compile", "--no-deps-check", "--no-prune-code-paths"],
-        cd: dir,
-        stderr_to_stdout: true,
-        env: [{"ERL_LIBS", Path.join(Mix.Project.build_path(), "lib")}, {"ERL_FLAGS", "+S 2:2"}]
-      )
-    end
+    build = fn -> build(dir) end
 
     component.("", "")
     assert {output, code} = build.()
@@ -283,5 +266,109 @@ defmodule DomainContract.ComponentContractTest do
 
     assert {output, code} = build.()
     assert code == 0, output
+  end
+
+  @tag :tmp_dir
+  test "strict false supports incremental component adoption and protects declared contracts", %{
+    tmp_dir: dir
+  } do
+    on_exit(fn -> File.rm_rf!(dir) end)
+    project(dir, strict: false, require_contracts: true)
+    File.write!(Path.join(dir, "lib/legacy.html.heex"), "<span>Legacy</span>")
+
+    File.write!(Path.join(dir, "lib/components.ex"), """
+    defmodule Fixture.LegacyChild do
+      use Phoenix.LiveComponent
+      def render(assigns), do: ~H|<i>Legacy child</i>|
+    end
+    defmodule Fixture.LegacyPage do
+      use Phoenix.LiveView
+      def render(assigns), do: ~H|<.live_component module={Fixture.LegacyChild} id="child" />|
+    end
+    defmodule Fixture.LegacyTemplates do
+      use Phoenix.Component
+      embed_templates "*.heex"
+    end
+    """)
+
+    contracted = """
+    defmodule Fixture.Migrated do
+      use DomainContract.Component.Live
+      contract do
+        model do end
+        render &template/1
+      end
+      defp template(assigns), do: ~H|<.live_component module={Fixture.LegacyChild} id="nested" />|
+    end
+    """
+
+    file = Path.join(dir, "lib/migrated.ex")
+    File.write!(file, contracted)
+    assert {output, code} = build(dir)
+    assert code == 0, output
+
+    File.write!(
+      file,
+      String.replace(
+        contracted,
+        "  defp template",
+        "  defp stray(assigns), do: ~H|<p>stray</p>|\n  defp template"
+      )
+    )
+
+    assert {error, 1} = build(dir)
+    assert error =~ "Fixture.Migrated.stray/1 needs a component contract", error
+    File.write!(file, contracted)
+
+    extra = Path.join(dir, "lib/extra.ex")
+
+    File.write!(extra, """
+    defmodule Fixture.UncheckedParent do
+      use Phoenix.Component
+      def child(assigns), do: ~H|<.live_component module={Fixture.Migrated} id="bypass" />|
+    end
+    """)
+
+    assert {error, 1} = build(dir)
+    assert error =~ "mount the component through its contracted .live entry", error
+
+    File.write!(extra, """
+    defmodule Fixture.Unrelated do
+      def fragment, do: Phoenix.HTML.raw("legacy")
+      def work, do: :ok
+    end
+    """)
+
+    assert {error, 1} = build(dir)
+    assert error =~ "Fixture.Unrelated.work/0 needs a domain contract", error
+    File.rm!(extra)
+
+    project(dir, strict: true, require_contracts: true)
+    assert {error, 1} = build(dir)
+    assert error =~ "needs a component contract", error
+  end
+
+  defp project(dir, options) do
+    File.mkdir_p!(Path.join(dir, "lib"))
+
+    File.write!(Path.join(dir, "mix.exs"), """
+    defmodule Fixture.MixProject do
+      use Mix.Project
+      def project do
+        [app: :component_fixture, version: "0.1.0",
+         domain_contract: #{inspect(options)},
+         compilers: [:boundary] ++ Mix.compilers() ++ [:domain_contract],
+         elixirc_options: [tracers: [Mix.Tasks.Compile.DomainContract]]]
+      end
+    end
+    """)
+  end
+
+  defp build(dir) do
+    System.cmd("mix", ["compile", "--no-deps-check", "--no-prune-code-paths"],
+      cd: dir,
+      stderr_to_stdout: true,
+      env: [{"ERL_LIBS", Path.join(Mix.Project.build_path(), "lib")}, {"ERL_FLAGS", "+S 2:2"}]
+    )
   end
 end

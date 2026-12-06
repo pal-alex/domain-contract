@@ -88,7 +88,7 @@ defmodule DomainContract.LiveView do
       quote do
         unquote(Socket.model(page))
         @impl true
-        def mount(params, session, socket) do
+        def mount(params, session, %Phoenix.LiveView.Socket{} = socket) do
           socket = socket |> assign(%{unquote_splicing(props)}) |> domain_contract_defaults()
 
           unquote(

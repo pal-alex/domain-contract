@@ -20,6 +20,11 @@ defmodule DomainContract do
   calls executed in module bodies. This checks static calls to implementations
   in the same Mix application. Use `--warnings-as-errors` for Boundary.
 
+  The default `strict: true` requires a contract for every production renderer and HEEx
+  template. Set `domain_contract: [strict: false]` in an application's `mix.exs` during
+  migration to compile ordinary Phoenix components alongside contracted components.
+  Declared contracts, literal render captures and calls to their implementations remain checked.
+
   Set `domain_contract: [require_contracts: true, callbacks: [Application, GenServer]]` in a migrated Mix application
   to check every production module under `lib`. A callback-only module may export the callbacks
   of the behaviours explicitly listed for that application. A module that also owns domain actions can name that
