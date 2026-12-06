@@ -14,8 +14,6 @@ defmodule DomainContract.Component do
   ]
   @private_adapter [
     domain_contract_finish: 3,
-    domain_contract_validate: 2,
-    domain_contract_notification: 3,
     domain_contract_defaults: 1,
     __domain_contract_transition__: 2,
     __domain_contract_upload__: 3,

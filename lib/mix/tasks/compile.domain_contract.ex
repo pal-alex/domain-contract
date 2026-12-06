@@ -32,20 +32,7 @@ defmodule Mix.Tasks.Compile.DomainContract do
         Mix.raise("add #{inspect(__MODULE__)} to the project's elixirc_options tracers")
       end
 
-      notifications =
-        for {module, %{attributes: attrs}} <- modules,
-            {:notification, name, _} <- Keyword.get_values(attrs, :domain_contract_transitions),
-            into: MapSet.new(),
-            do: {module, name}
-
-      rules = %{
-        targets: targets,
-        components: components,
-        notifications: notifications,
-        internals: restricted,
-        strict?: strict?
-      }
-
+      rules = %{targets: targets, components: components, internals: restricted, strict?: strict?}
       used = Enum.reduce(modules, MapSet.new(), &check_module(&1, rules, &2))
 
       if require_contracts?,
@@ -467,17 +454,13 @@ defmodule Mix.Tasks.Compile.DomainContract do
          used
        )
        when send_update in [:send_update, :send_update_after] do
-    recipient_index = if send_update == :send_update, do: -2, else: -3
-    recipient = Enum.at(arguments, recipient_index)
-    assigns = Enum.at(arguments, recipient_index + 1)
+    recipient = Enum.at(arguments, if(send_update == :send_update, do: -2, else: -3))
 
-    if context.rules.components[recipient] == :live and
-         not declared_notification?(recipient, assigns, context.rules.notifications) do
+    if context.rules.components[recipient] == :live do
       raise CompileError,
         file: context.file,
         line: position[:line] || context.line,
-        description:
-          "pass declared props to #{inspect(recipient)} through its .live entry or send a declared notification"
+        description: "pass declared props to #{inspect(recipient)} through its .live entry"
     end
 
     {node, used}
@@ -502,22 +485,6 @@ defmodule Mix.Tasks.Compile.DomainContract do
   end
 
   defp visit(node, _context, used), do: {node, used}
-
-  defp declared_notification?(recipient, {:%{}, _, fields}, notifications),
-    do: declared_notification?(recipient, fields, notifications)
-
-  defp declared_notification?(recipient, fields, notifications) when is_list(fields) do
-    with true <- Keyword.keyword?(fields),
-         [:id, :notification, :payload] <- Enum.sort(Keyword.keys(fields)),
-         name when is_atom(name) or is_binary(name) <- fields[:notification] do
-      wire = if is_atom(name), do: Atom.to_string(name), else: name
-      MapSet.member?(notifications, {recipient, wire})
-    else
-      _ -> false
-    end
-  end
-
-  defp declared_notification?(_, _, _), do: false
 
   defp check_static!({Phoenix.Component, :live_component, 1}, position, context, used) do
     check_live_mount!(nil, position, context)
