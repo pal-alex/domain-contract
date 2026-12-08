@@ -14,6 +14,7 @@ defmodule DomainContract.Component.Contract do
     :streams,
     :__changed__,
     :__given__,
+    :__domain_contract_info__,
     :__slot__
   ]
 
@@ -116,6 +117,9 @@ defmodule DomainContract.Component.Contract do
     do: DomainContract.Component.Socket.target!(:mount, :mount, capture, 1, at(env, meta))
 
   defp operation!({kind, meta, [_, _]} = form, _, env) when kind in [:event, :async],
+    do: DomainContract.Component.Socket.route!(form, at(env, meta))
+
+  defp operation!({:info, meta, [_, _]} = form, :live, env),
     do: DomainContract.Component.Socket.route!(form, at(env, meta))
 
   defp operation!({:upload, meta, [name, capture]}, :live, env) when is_atom(name),

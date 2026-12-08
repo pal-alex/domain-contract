@@ -61,19 +61,19 @@ defmodule DomainContractTest do
 
   test "macro declarations check kind, visibility, every public arity and unrelated exports" do
     cases = [
-      {"[lookup: 1]", "", "missing local public macro"},
-      {"[lookup: 1]", "def lookup(x), do: x", "missing local public macro"},
-      {"[lookup: 1]", "defmacrop lookup(x), do: x\ndef call(x), do: lookup(x)",
+      {"macro lookup/1", "", "missing local public macro"},
+      {"macro lookup/1", "def lookup(x), do: x", "missing local public macro"},
+      {"macro lookup/1", "defmacrop lookup(x), do: x\ndef call(x), do: lookup(x)",
        "missing local public macro"},
-      {"[lookup: 1]", "defmacro lookup(x \\\\ nil), do: x", ".lookup/0"},
-      {"[]", "defmacro __using__(_), do: :ok", ".__using__/1"},
-      {"[lookup: 1]", "defmacro lookup(x), do: x\ndef leak, do: :oops", "leak/0 with action/2"},
-      {"[]", "action :lookup, &lookup/1\ndefmacro lookup(x), do: x", "missing local action"},
-      {"[lookup: 1, lookup: 1]", "", "distinct name/arity"},
-      {"[lookup: -1]", "", "distinct name/arity"},
-      {"[lookup: 255]", "", "distinct name/arity"},
-      {"[lookup: :all]", "", "distinct name/arity"},
-      {":all", "", "distinct name/arity"}
+      {"macro lookup/1", "defmacro lookup(x \\\\ nil), do: x", ".lookup/0"},
+      {"", "defmacro __using__(_), do: :ok", ".__using__/1"},
+      {"macro lookup/1", "defmacro lookup(x), do: x\ndef leak, do: :oops",
+       "leak/0 with action/2"},
+      {"action :lookup, &lookup/1", "defmacro lookup(x), do: x", "missing local action"},
+      {"macro lookup/1\nmacro lookup/1", "", "duplicate macro"},
+      {"macro lookup/255", "", "local macro name/arity"},
+      {"macro Other.lookup/1", "", "local macro name/arity"},
+      {"macro lookup/count", "", "local macro name/arity"}
     ]
 
     for {{declarations, definition, message}, index} <- Enum.with_index(cases) do
@@ -81,7 +81,10 @@ defmodule DomainContractTest do
         assert_raise CompileError, fn ->
           Code.compile_string("""
           defmodule InvalidMacroContract#{index} do
-            use DomainContract, macros: #{declarations}
+            use DomainContract
+            contract do
+              #{declarations}
+            end
             #{definition}
           end
           """)

@@ -54,6 +54,7 @@ defmodule DomainContract.ComponentContractTest do
           end
           render &template/1
           event :change_text, &Fixture.Draft.edit/2
+          info :saved, &Fixture.Draft.edit/2
           action :id, &Fixture.Draft.address/1
           #{declarations}
         end
@@ -119,6 +120,8 @@ defmodule DomainContract.ComponentContractTest do
           {"Fixture.Draft.edit(value, model)", "bypasses its domain declaration"},
           {"Fixture.Draft.address({value, model})", "bypasses its domain declaration"},
           {"Phoenix.LiveView.send_update(Fixture.Editor, id: value, text: model)",
+           "pass declared props"},
+          {"Phoenix.LiveView.send_update(Fixture.Editor, id: value, __domain_contract_info__: :saved, text: model)",
            "pass declared props"}
         ] do
       File.write!(Path.join(dir, "lib/neighbor.ex"), """
@@ -133,6 +136,8 @@ defmodule DomainContract.ComponentContractTest do
 
     File.write!(Path.join(dir, "lib/neighbor.ex"), """
     defmodule Fixture.Neighbor do
+      require DomainContract.Component.Live
+      def save(id, text), do: DomainContract.Component.Live.send_info(Fixture.Editor, id, {:saved, %{"text" => text}})
       def address(id), do: Fixture.Editor.id(id)
     end
     """)

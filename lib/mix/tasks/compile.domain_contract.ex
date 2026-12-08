@@ -24,7 +24,6 @@ defmodule Mix.Tasks.Compile.DomainContract do
 
     require_contracts? = options[:require_contracts] == true
     framework_callbacks = Keyword.get(options, :callbacks, [])
-    cldr_sources = cldr_sources!(Keyword.get(options, :cldr_backends, []), modules)
 
     if require_contracts? or MapSet.size(targets) > 0 or map_size(components) > 0 or
          map_size(restricted) > 0 or
@@ -37,7 +36,9 @@ defmodule Mix.Tasks.Compile.DomainContract do
       used = Enum.reduce(modules, MapSet.new(), &check_module(&1, rules, &2))
 
       if require_contracts? do
-        for {module, info} <- modules, not generated_cldr?(module, cldr_sources[info.file]) do
+        generated = generated_sources!(Keyword.get(options, :generated_modules, []), modules)
+
+        for {module, info} <- modules, not generated_module?(module, generated[info.file]) do
           check_contract!({module, info}, framework_callbacks, strict?)
         end
       end
@@ -156,51 +157,52 @@ defmodule Mix.Tasks.Compile.DomainContract do
     end)
   end
 
-  # CLDR providers emit definitions without reliable per-definition context.
-  # Prove the source belongs entirely to one backend before using its BEAMs.
-  defp cldr_sources!(backends, modules) do
-    unless is_list(backends) and Enum.all?(backends, &is_atom/1) do
-      Mix.raise("domain_contract :cldr_backends must be a list of backend modules")
+  # Generated definitions do not always retain their macro's source location.
+  # Verify the whole source before exempting BEAMs attributed to that file.
+  defp generated_sources!(roots, modules) do
+    unless is_list(roots) and Enum.all?(roots, &is_atom/1) do
+      Mix.raise("domain_contract :generated_modules must be a list of module names")
     end
 
-    Map.new(backends, fn backend ->
-      info = modules[backend] || Mix.raise("missing configured CLDR backend #{inspect(backend)}")
+    Map.new(roots, fn root ->
+      info = modules[root] || Mix.raise("missing configured generated module #{inspect(root)}")
 
       with true <- String.starts_with?(info.relative_file, "lib/"),
-           {{:__cldr__, 1}, :def, meta, _} <- List.keyfind(info.definitions, {:__cldr__, 1}, 0),
-           Cldr.Backend.Compiler <- meta[:context],
            {:defmodule, _, [{:__aliases__, _, parts}, [do: body]]} <-
-             Code.string_to_quoted!(File.read!(info.relative_file), file: info.relative_file),
-           true <- Enum.all?(parts, &is_atom/1) and Module.concat(parts) == backend,
-           true <- cldr_use?(body) do
-        {info.file, backend}
+             Code.string_to_quoted!(File.read!(info.file), file: info.file),
+           true <- Enum.all?(parts, &is_atom/1) and Module.concat(parts) == root,
+           {:ok, generator} <- external_use(body),
+           false <- Map.has_key?(modules, generator),
+           true <- Code.ensure_loaded?(generator) and macro_exported?(generator, :__using__, 1) do
+        {info.file, root}
       else
         _ ->
           raise CompileError,
             file: info.file,
             line: :erl_anno.line(info.anno),
             description:
-              "configured CLDR backend #{inspect(backend)} requires a dedicated lib file containing only use Cldr with literal options and an optional @moduledoc"
+              "generated module #{inspect(root)} requires a dedicated lib file containing only use of an external generator with literal options and an optional @moduledoc"
       end
     end)
   end
 
-  defp cldr_use?({:__block__, _, [{:@, _, [{:moduledoc, _, [doc]}]}, use]})
+  defp external_use({:__block__, _, [{:@, _, [{:moduledoc, _, [doc]}]}, use]})
        when doc == false or is_binary(doc),
-       do: cldr_use?(use)
+       do: external_use(use)
 
-  defp cldr_use?({:use, _, [{:__aliases__, _, [:Cldr]}]}), do: true
+  defp external_use({:use, _, [{:__aliases__, _, parts} | args]}) do
+    if Enum.all?(parts, &is_atom/1) and length(args) <= 1 and Macro.quoted_literal?(args),
+      do: {:ok, Module.concat(parts)},
+      else: :error
+  end
 
-  defp cldr_use?({:use, _, [{:__aliases__, _, [:Cldr]}, opts]}),
-    do: Keyword.keyword?(opts) and Macro.quoted_literal?(opts)
+  defp external_use(_), do: :error
 
-  defp cldr_use?(_), do: false
+  defp generated_module?(_module, nil), do: false
+  defp generated_module?(root, root), do: true
 
-  defp generated_cldr?(_module, nil), do: false
-  defp generated_cldr?(backend, backend), do: true
-
-  defp generated_cldr?(module, backend),
-    do: String.starts_with?(Atom.to_string(module), Atom.to_string(backend) <> ".")
+  defp generated_module?(module, root),
+    do: String.starts_with?(Atom.to_string(module), Atom.to_string(root) <> ".")
 
   defp check_contract!({module, info}, framework_callbacks, strict?) do
     declared? =
@@ -506,7 +508,11 @@ defmodule Mix.Tasks.Compile.DomainContract do
        when send_update in [:send_update, :send_update_after] do
     recipient = Enum.at(arguments, if(send_update == :send_update, do: -2, else: -3))
 
-    if context.rules.components[recipient] == :live do
+    info? =
+      send_update == :send_update and
+        match?([id: _, __domain_contract_info__: _], List.last(arguments))
+
+    if context.rules.components[recipient] == :live and not info? do
       raise CompileError,
         file: context.file,
         line: position[:line] || context.line,

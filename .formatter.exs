@@ -3,6 +3,7 @@ declarations = [
   render: 1,
   info: 2,
   action: 2,
+  macro: 1,
   event: 2,
   async: 2,
   params: 1,

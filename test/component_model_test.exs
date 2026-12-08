@@ -35,10 +35,13 @@ defmodule DomainContract.ComponentModelTest do
       event :change_text, &edit/2
       event "clear", &clear/1
       event :overwrite, &Draft.overwrite/2
+      info :overwrite, &Draft.overwrite/2
+      info {:text, _}, &set_text/2
     end
 
     defp edit(%{"text" => text}, socket), do: assign(socket, :text, text)
     defp clear(socket), do: assign(socket, :text, "")
+    defp set_text({:text, text}, socket), do: assign(socket, :text, text)
 
     defp template(assigns), do: ~H"<label>{@label} {@summary}</label>"
   end
@@ -107,6 +110,27 @@ defmodule DomainContract.ComponentModelTest do
         end
         """)
       end
+    end
+  end
+
+  test "component info checks the model and accepts only a mounted, addressed message" do
+    {:ok, socket} = Editor.update(%{id: "editor", locale: "en"}, %Phoenix.LiveView.Socket{})
+    info = %{id: "editor", __domain_contract_info__: {:text, "saved"}}
+    assert {:ok, updated} = Editor.update(info, socket)
+    assert updated.assigns.summary == "en: saved"
+
+    for rejected <- [
+          %{info | id: "another"},
+          %{info | __domain_contract_info__: :unknown},
+          Map.put(info, :locale, "fr")
+        ] do
+      assert_raise FunctionClauseError, fn -> Editor.update(rejected, socket) end
+    end
+
+    assert_raise FunctionClauseError, fn -> Editor.update(info, %Phoenix.LiveView.Socket{}) end
+
+    assert_raise ArgumentError, ~r/declared local fields/, fn ->
+      Editor.update(%{info | __domain_contract_info__: {:overwrite, %{"locale" => "fr"}}}, socket)
     end
   end
 end

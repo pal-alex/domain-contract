@@ -15,6 +15,10 @@ defmodule DomainContract.Component.Live do
   from `phx-change="change_minutes"` and the component socket. A /1 handler
   receives just the socket. Atom and string names identify the same event.
 
+  Declare `info :saved, &saved/2` for a server message addressed to this instance.
+  Use `send_info/3` in its LiveView process, or `send_info/4` with that process's PID.
+  Info uses the same message shapes and model checks as `DomainContract.LiveView`.
+
   `action :id, &Draft.id/1` exports an ordinary function with
   the arity of its target. Additional public helpers must be declared.
   Use `defp` for component-local functions.
@@ -31,6 +35,16 @@ defmodule DomainContract.Component.Live do
   alias DomainContract.Component
   alias DomainContract.Component.Model
   alias DomainContract.Component.Socket
+
+  @doc "Sends an info message to the mounted component identified by module and id."
+  defmacro send_info(pid \\ quote(do: self()), module, id, message) do
+    quote do
+      Phoenix.LiveView.send_update(unquote(pid), unquote(module),
+        id: unquote(id),
+        __domain_contract_info__: unquote(message)
+      )
+    end
+  end
 
   defmacro __using__([]) do
     quote do
@@ -122,6 +136,7 @@ defmodule DomainContract.Component.Live do
         {:ok, unquote(mount)}
       end
 
+      unquote_splicing(Socket.info_routes(contract.declarations, :component))
       unquote(Socket.routes(contract.declarations))
     end
   end

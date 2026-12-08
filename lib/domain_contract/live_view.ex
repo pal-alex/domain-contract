@@ -105,6 +105,7 @@ defmodule DomainContract.LiveView do
         end
 
         unquote_splicing(params)
+        unquote_splicing(Socket.info_routes(page.declarations, :view))
         unquote(Socket.routes(page.declarations))
 
         unquote_splicing(

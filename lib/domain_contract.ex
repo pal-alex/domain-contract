@@ -30,8 +30,7 @@ defmodule DomainContract do
   of the behaviours explicitly listed for that application. A module that also owns domain actions can name that
   behaviour explicitly, for example `use DomainContract, callbacks: GenServer`.
 
-  Declare local public macros by name and arity, for example
-  `use DomainContract, macros: [__using__: 1, field: 2, field: 3]`.
+  Declare local public macros alongside actions, for example `macro field/2`.
   Include every public arity introduced by default arguments.
   """
 
@@ -49,16 +48,7 @@ defmodule DomainContract do
   defmacro __using__(options) do
     check_compiler!(__CALLER__)
     {callbacks, options} = Keyword.pop(options, :callbacks)
-    {macros, options} = Keyword.pop(options, :macros, [])
     {boundary, options} = Keyword.pop(options, :boundary)
-
-    unless Keyword.keyword?(macros) and Enum.all?(macros, fn {_, arity} -> arity in 0..254 end) and
-             Enum.uniq(macros) == macros do
-      fail!(
-        __CALLER__,
-        "expected :macros to be a literal list of distinct name/arity signatures (0..254)"
-      )
-    end
 
     if boundary not in [nil, :inherit] or (boundary == :inherit and options != []),
       do: fail!(__CALLER__, "an inherited boundary takes no Boundary options")
@@ -71,13 +61,39 @@ defmodule DomainContract do
       Module.register_attribute(__MODULE__, :domain_contract_declarations, persist: true)
       @domain_contract_declarations %{}
       @domain_contract_callback_behaviour unquote(callbacks)
-      @domain_contract_macros unquote(macros)
+      @domain_contract_macros []
       @after_compile DomainContract
     end
   end
 
-  @doc "Groups action declarations and their specs in the calling module."
-  defmacro contract(do: declarations), do: declarations
+  @doc "Groups action, macro and spec declarations in the calling domain."
+  defmacro contract(do: {:__block__, meta, forms}),
+    do: {:__block__, meta, Enum.map(forms, &declaration!(&1, __CALLER__))}
+
+  defmacro contract(do: form), do: declaration!(form, __CALLER__)
+
+  defp declaration!({:macro, meta, [{:/, _, [{name, _, context}, arity]}]}, env)
+       when is_atom(name) and is_atom(context) and is_integer(arity) and arity in 0..254 do
+    quote line: meta[:line] || env.line do
+      DomainContract.register_macro!(__ENV__, {unquote(name), unquote(arity)})
+    end
+  end
+
+  defp declaration!({:macro, meta, _}, env),
+    do:
+      fail!(%{env | line: meta[:line] || env.line}, "expected a local macro name/arity (0..254)")
+
+  defp declaration!(form, _env), do: form
+
+  @doc false
+  def register_macro!(env, {name, arity} = signature) do
+    macros = Module.get_attribute(env.module, :domain_contract_macros)
+
+    if signature in macros,
+      do: fail!(env, "duplicate macro #{inspect(env.module)}.#{name}/#{arity}")
+
+    Module.put_attribute(env.module, :domain_contract_macros, [signature | macros])
+  end
 
   @doc false
   def check_compiler!(env) do

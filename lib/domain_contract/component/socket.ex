@@ -152,7 +152,6 @@ defmodule DomainContract.Component.Socket do
   defp valid_pattern?(v), do: is_atom(v) or is_binary(v) or is_number(v)
 
   def routes(declarations, owner \\ :live) do
-    messages = for {:info, pattern, target} <- declarations, do: info(pattern, target)
     tasks = for {:async, name, target} <- declarations, do: async(name, target, owner)
     events = for {:event, name, target} <- declarations, do: event(name, target, owner)
     fallback = if owner == :html, do: :cont, else: :noreply
@@ -165,7 +164,6 @@ defmodule DomainContract.Component.Socket do
           do: quote(do: def(handle_event(_, _, socket), do: {:cont, socket}))
       )
 
-      unquote_splicing(messages)
       unquote_splicing(tasks)
 
       unquote(
@@ -200,15 +198,16 @@ defmodule DomainContract.Component.Socket do
     end
   end
 
-  defp info(name, {_, _, 1} = target) when is_atom(name) do
-    quote do
-      @impl true
-      def handle_info(unquote(name), socket),
-        do: unquote(finish(DomainContract.call(target, [quote(do: socket)]), :noreply))
+  def info_routes(declarations, owner) do
+    for {:info, pattern, target} <- declarations do
+      {head, args} = info_args(pattern, target)
+      info_clause(owner, head, DomainContract.call(target, args))
     end
   end
 
-  defp info(pattern, target) do
+  defp info_args(name, {_, _, 1}), do: {name, [quote(do: socket)]}
+
+  defp info_args(pattern, _target) do
     input = quote(do: input)
 
     head =
@@ -216,10 +215,24 @@ defmodule DomainContract.Component.Socket do
         do: {pattern, input},
         else: quote(do: unquote(pattern) = unquote(input))
 
+    {head, [input, quote(do: socket)]}
+  end
+
+  defp info_clause(:view, head, call) do
     quote do
       @impl true
-      def handle_info(unquote(head), socket),
-        do: unquote(finish(DomainContract.call(target, [input, quote(do: socket)]), :noreply))
+      def handle_info(unquote(head), socket), do: unquote(finish(call, :noreply))
+    end
+  end
+
+  defp info_clause(:component, head, call) do
+    quote do
+      def update(
+            %{id: id, __domain_contract_info__: unquote(head)} = envelope,
+            %Phoenix.LiveView.Socket{assigns: %{id: id}} = socket
+          )
+          when map_size(envelope) == 2,
+          do: unquote(finish(call, :ok))
     end
   end
 

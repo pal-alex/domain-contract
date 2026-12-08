@@ -160,10 +160,16 @@ defmodule DomainContract.CompileTest do
     end
 
     defmodule Ledger.Schema do
-      use DomainContract, boundary: :inherit,
-        macros: [__using__: 1, field: 2, field: 3, field: 4, __before_compile__: 1]
+      use DomainContract, boundary: :inherit
 
-      action :version, &version/0
+      contract do
+        macro __using__/1
+        macro field/2
+        macro field/3
+        macro field/4
+        macro __before_compile__/1
+        action :version, &version/0
+      end
       def version, do: 4
       defmacro __using__(_) do
         quote do
@@ -195,19 +201,18 @@ defmodule DomainContract.CompileTest do
              ])
   end
 
-  test "only a configured, generator-only CLDR source covers its backend and children", %{
+  test "only configured external generator sources cover the root and its emitted children", %{
     tmp_dir: dir
   } do
     deps =
       for app <- [:ex_cldr, :cldr_utils, :decimal],
           do: {app, path: Map.fetch!(Mix.Project.deps_paths(), app), override: true}
 
-    configure = fn backends ->
+    configure = fn roots ->
       project(dir, :action_fixture, deps,
         require_contracts: true,
-        strict: false,
         callbacks: [String.Chars],
-        cldr_backends: backends
+        generated_modules: roots
       )
     end
 
@@ -248,7 +253,7 @@ defmodule DomainContract.CompileTest do
 
     configure.([Ledger.Missing])
     assert {error, 1} = build(dir)
-    assert error =~ "missing configured CLDR backend Ledger.Missing"
+    assert error =~ "missing configured generated module Ledger.Missing"
 
     configure.([Ledger.Cldr])
 
@@ -258,7 +263,7 @@ defmodule DomainContract.CompileTest do
         ] do
       File.write!(file, String.replace(source, "\nend", "\n  #{extra}\nend"))
       assert {error, 1} = build(dir)
-      assert error =~ "configured CLDR backend Ledger.Cldr requires a dedicated lib file"
+      assert error =~ "generated module Ledger.Cldr requires a dedicated lib file"
     end
 
     File.write!(file, source <> "defmodule Ledger.Sibling do\n def run, do: :oops\nend")
@@ -282,6 +287,35 @@ defmodule DomainContract.CompileTest do
     File.write!(file, "defmodule Ledger.Cldr do\n def run, do: :oops\nend")
     assert {error, 1} = build(dir)
     assert error =~ "requires a dedicated lib file"
+
+    File.write!(file, source)
+    worker = Path.join(dir, "lib/worker.ex")
+    File.write!(worker, "defmodule Ledger.Worker do\n use Task, restart: :transient\nend")
+    configure.([Ledger.Cldr, Ledger.Worker])
+    assert {output, status} = build(dir)
+    assert status == 0, output
+
+    File.write!(Path.join(dir, "lib/generator.ex"), """
+    defmodule Ledger.Generator do
+      use DomainContract, boundary: :inherit
+      contract do
+        macro __using__/1
+      end
+      defmacro __using__(_), do: quote(do: def(local, do: :ok))
+    end
+    """)
+
+    File.write!(worker, "defmodule Ledger.Worker do\n use Ledger.Generator\nend")
+    assert {error, 1} = build(dir)
+    assert error =~ "generated module Ledger.Worker requires a dedicated lib file"
+
+    project(dir, :action_fixture, deps,
+      require_contracts: false,
+      generated_modules: [Ledger.Missing]
+    )
+
+    assert {output, status} = build(dir)
+    assert status == 0, output
   end
 
   test "internal functions are justified by static calls from their declared callers", %{

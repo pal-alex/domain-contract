@@ -2,6 +2,8 @@ defmodule DomainContract.HtmlComponentTest do
   use ExUnit.Case, async: false
   import Phoenix.ConnTest, only: [build_conn: 0]
   import Phoenix.LiveViewTest
+  alias DomainContract.Component.Live
+  require Live
 
   defmodule Editor do
     use DomainContract.Component.Html
@@ -75,6 +77,8 @@ defmodule DomainContract.HtmlComponentTest do
 
       mount &open/1
       event :edit, &edit/1
+      info :replace, &replace/2
+      info :edit, &edit/1
       render &template/1
     end
 
@@ -82,6 +86,7 @@ defmodule DomainContract.HtmlComponentTest do
       do: assign(socket, :text, Enum.join([id, title, heading], "/"))
 
     defp edit(socket), do: assign(socket, :text, "my draft")
+    defp replace(text, socket), do: assign(socket, :text, text)
 
     defp template(assigns) do
       ~H"""
@@ -101,6 +106,7 @@ defmodule DomainContract.HtmlComponentTest do
 
       mount &open/3
       event :present, &present/2
+      event :relay, &relay/1
       render &template/1
     end
 
@@ -109,7 +115,17 @@ defmodule DomainContract.HtmlComponentTest do
     defp present(%{"id" => id, "title" => title}, socket),
       do: assign(socket, draft_id: id, title: title)
 
-    defp template(assigns), do: ~H|<Draft.live id={@draft_id} title={@title} />|
+    defp relay(socket) do
+      Live.send_info(Draft, "sibling", :edit)
+      socket
+    end
+
+    defp template(assigns) do
+      ~H"""
+      <Draft.live id={@draft_id} title={@title} />
+      <Draft.live id="sibling" title="other" />
+      """
+    end
   end
 
   defmodule Endpoint do
@@ -130,6 +146,19 @@ defmodule DomainContract.HtmlComponentTest do
     on_exit(fn -> Application.delete_env(:domain_contract, Endpoint) end)
     start_supervised!({Phoenix.PubSub, name: __MODULE__.PubSub})
     start_supervised!(Endpoint)
+  end
+
+  test "info reaches only the addressed instance and survives parent renders" do
+    start_endpoint!()
+    {:ok, view, _} = live_isolated(build_conn(), DraftPage)
+    Live.send_info(view.pid, Draft, "one", {:replace, "saved"})
+    assert has_element?(view, "#one", "FIRST | saved")
+    assert has_element?(view, "#sibling", "OTHER | sibling/other/OTHER")
+
+    render_click(view, "relay")
+    assert has_element?(view, "#sibling", "OTHER | my draft")
+    render_click(view, "present", %{"id" => "one", "title" => "next"})
+    assert has_element?(view, "#one", "NEXT | saved")
   end
 
   test "mount sees initial props and derived fields once per component instance" do
