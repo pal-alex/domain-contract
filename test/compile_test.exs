@@ -149,6 +149,141 @@ defmodule DomainContract.CompileTest do
     assert error =~ "declare Mix.Tasks.Fixture.unrelated/0 with action/2"
   end
 
+  test "a checked domain exposes working compile-time macros alongside local actions", %{
+    tmp_dir: dir
+  } do
+    project(dir, :action_fixture, [], require_contracts: true, strict: false)
+
+    File.write!(Path.join(dir, "lib/schema.ex"), ~S"""
+    defmodule Ledger do
+      use Boundary
+    end
+
+    defmodule Ledger.Schema do
+      use DomainContract, boundary: :inherit,
+        macros: [__using__: 1, field: 2, field: 3, field: 4, __before_compile__: 1]
+
+      action :version, &version/0
+      def version, do: 4
+      defmacro __using__(_) do
+        quote do
+          import Ledger.Schema, only: [field: 2]
+          @before_compile Ledger.Schema
+        end
+      end
+      defmacro field(key, type, _opts \\ [], _extra \\ []), do: {key, type}
+      defmacro __before_compile__(_), do: quote(do: def(schema, do: @field))
+    end
+
+    defmodule Ledger.Account do
+      use DomainContract, boundary: :inherit
+      use Ledger.Schema
+      @field field(:count, :integer)
+      action :schema, &schema/0
+    end
+    """)
+
+    {output, status} = build(dir)
+    assert status == 0, output
+
+    assert {_, 0} =
+             mix(dir, [
+               "run",
+               "--no-compile",
+               "-e",
+               "{:count, :integer} = Ledger.Account.schema(); 4 = Ledger.Schema.version()"
+             ])
+  end
+
+  test "only a configured, generator-only CLDR source covers its backend and children", %{
+    tmp_dir: dir
+  } do
+    deps =
+      for app <- [:ex_cldr, :cldr_utils, :decimal],
+          do: {app, path: Map.fetch!(Mix.Project.deps_paths(), app), override: true}
+
+    configure = fn backends ->
+      project(dir, :action_fixture, deps,
+        require_contracts: true,
+        strict: false,
+        callbacks: [String.Chars],
+        cldr_backends: backends
+      )
+    end
+
+    configure.([Ledger.Cldr])
+
+    File.write!(Path.join(dir, "lib/ledger.ex"), """
+    defmodule Ledger do
+      use Boundary
+      defstruct []
+    end
+    defimpl String.Chars, for: Ledger do
+      def to_string(_), do: "ledger"
+    end
+    """)
+
+    file = Path.join(dir, "lib/cldr.ex")
+
+    source = """
+    defmodule Ledger.Cldr do
+      @moduledoc false
+      use Cldr, locales: ["en"], providers: [], default_locale: "en"
+    end
+    """
+
+    File.write!(file, source)
+    {output, status} = build(dir)
+    assert status == 0, output
+
+    assert [_] =
+             Path.wildcard(
+               Path.join(dir, "_build/*/lib/action_fixture/ebin/Elixir.Ledger.Cldr.Locale.beam")
+             )
+
+    configure.([])
+    assert {error, 1} = build(dir)
+    assert error =~ "Ledger.Cldr."
+    assert error =~ "needs a domain contract"
+
+    configure.([Ledger.Missing])
+    assert {error, 1} = build(dir)
+    assert error =~ "missing configured CLDR backend Ledger.Missing"
+
+    configure.([Ledger.Cldr])
+
+    for extra <- [
+          "def unrelated, do: :oops",
+          "defmodule Handwritten do\n def run, do: :oops\nend"
+        ] do
+      File.write!(file, String.replace(source, "\nend", "\n  #{extra}\nend"))
+      assert {error, 1} = build(dir)
+      assert error =~ "configured CLDR backend Ledger.Cldr requires a dedicated lib file"
+    end
+
+    File.write!(file, source <> "defmodule Ledger.Sibling do\n def run, do: :oops\nend")
+    assert {error, 1} = build(dir)
+    assert error =~ "requires a dedicated lib file"
+
+    File.write!(file, String.replace(source, ~s|["en"]|, ~s|List.wrap("en")|))
+    assert {error, 1} = build(dir)
+    assert error =~ "requires a dedicated lib file"
+
+    File.write!(file, source)
+    neighbor = Path.join(dir, "lib/neighbor.ex")
+
+    for module <- ["Ledger.Cldr.Handwritten", "Ledger.CldrHelper", "Ledger.Other"] do
+      File.write!(neighbor, "defmodule #{module} do\n def run, do: :oops\nend")
+      assert {error, 1} = build(dir)
+      assert error =~ "#{module}.run/0 needs a domain contract"
+    end
+
+    File.rm!(neighbor)
+    File.write!(file, "defmodule Ledger.Cldr do\n def run, do: :oops\nend")
+    assert {error, 1} = build(dir)
+    assert error =~ "requires a dedicated lib file"
+  end
+
   test "internal functions are justified by static calls from their declared callers", %{
     tmp_dir: dir
   } do
@@ -248,7 +383,7 @@ defmodule DomainContract.CompileTest do
     deps =
       deps ++
         [
-          {:domain_contract, path: Path.expand("..", __DIR__)},
+          {:domain_contract, path: Path.expand("..", __DIR__), runtime: false},
           {:boundary, path: Map.fetch!(Mix.Project.deps_paths(), :boundary), override: true}
         ]
 

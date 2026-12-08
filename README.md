@@ -20,7 +20,7 @@ def project do
     elixirc_options: [tracers: [Mix.Tasks.Compile.DomainContract]],
     deps: [
       {:boundary, "~> 0.11", runtime: false},
-      {:domain_contract, github: "pal-alex/domain-contract", tag: "v4.0.0", runtime: false}
+      {:domain_contract, github: "pal-alex/domain-contract", branch: "release/domain-contract-4", runtime: false}
     ]
   ]
 end
@@ -49,6 +49,56 @@ implementation in another module, such as `action :balance, &Totals.balance/1`.
 Mark that implementation with `use DomainContract.Action` to check its public
 exports. Use `DomainContract.Internal` with `callers: [...]` to restrict the
 callers of an internal helper.
+
+## Local public macros
+
+On the 4.x release branch, a domain can declare its compile-time API alongside
+its actions. List every exported macro arity, including arities introduced by
+default arguments.
+
+```elixir
+defmodule Ledger.Schema do
+  use DomainContract, macros: [field: 2, field: 3]
+
+  defmacro field(name, type, opts \\ []) do
+    quote do
+      @fields {unquote(name), unquote(type), unquote(opts)}
+    end
+  end
+end
+```
+
+The compiler checks each signature against a public `defmacro` in the same
+module. Use `action/2` for its public functions. The `:macros` option also
+works with `boundary: :inherit` and `callbacks:`.
+
+## Generated CLDR backends
+
+For applications using `require_contracts: true`, name each generated ex_cldr
+backend in the application's Mix project options.
+
+```elixir
+domain_contract: [
+  require_contracts: true,
+  cldr_backends: [Solokeeper.Cldr]
+]
+```
+
+Give each backend a dedicated file under `lib/` with a single module declaration,
+an optional literal `@moduledoc`, and `use Cldr` with literal options.
+
+```elixir
+defmodule Solokeeper.Cldr do
+  @moduledoc false
+  use Cldr, locales: ["en", "uk"], default_locale: "en",
+    providers: [Cldr.Number, Cldr.Calendar, Cldr.DateTime]
+end
+```
+
+The compiler verifies the backend source and its compiled CLDR metadata. The
+declaration covers the backend and its descendants emitted from that file.
+Put handwritten child modules in their own files with their own contracts.
+Protocol implementations can use the existing `callbacks:` configuration.
 
 ## Phoenix components
 

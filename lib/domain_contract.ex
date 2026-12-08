@@ -29,6 +29,10 @@ defmodule DomainContract do
   to check every production module under `lib`. A callback-only module may export the callbacks
   of the behaviours explicitly listed for that application. A module that also owns domain actions can name that
   behaviour explicitly, for example `use DomainContract, callbacks: GenServer`.
+
+  Declare local public macros by name and arity, for example
+  `use DomainContract, macros: [__using__: 1, field: 2, field: 3]`.
+  Include every public arity introduced by default arguments.
   """
 
   use Boundary,
@@ -45,7 +49,16 @@ defmodule DomainContract do
   defmacro __using__(options) do
     check_compiler!(__CALLER__)
     {callbacks, options} = Keyword.pop(options, :callbacks)
+    {macros, options} = Keyword.pop(options, :macros, [])
     {boundary, options} = Keyword.pop(options, :boundary)
+
+    unless Keyword.keyword?(macros) and Enum.all?(macros, fn {_, arity} -> arity in 0..254 end) and
+             Enum.uniq(macros) == macros do
+      fail!(
+        __CALLER__,
+        "expected :macros to be a literal list of distinct name/arity signatures (0..254)"
+      )
+    end
 
     if boundary not in [nil, :inherit] or (boundary == :inherit and options != []),
       do: fail!(__CALLER__, "an inherited boundary takes no Boundary options")
@@ -58,6 +71,7 @@ defmodule DomainContract do
       Module.register_attribute(__MODULE__, :domain_contract_declarations, persist: true)
       @domain_contract_declarations %{}
       @domain_contract_callback_behaviour unquote(callbacks)
+      @domain_contract_macros unquote(macros)
       @after_compile DomainContract
     end
   end
@@ -160,6 +174,13 @@ defmodule DomainContract do
   @doc false
   def __after_compile__(env, _bytecode) do
     declared = declared_functions!(env)
+    macros = Module.get_attribute(env.module, :domain_contract_macros)
+
+    for {name, arity} = signature <- macros,
+        not Module.defines?(env.module, signature, :defmacro) do
+      fail!(env, "missing local public macro #{inspect(env.module)}.#{name}/#{arity}")
+    end
+
     behaviour = Module.get_attribute(env.module, :domain_contract_callback_behaviour)
 
     callbacks =
@@ -176,7 +197,7 @@ defmodule DomainContract do
         []
       end
 
-    check_public!(env, declared ++ callbacks)
+    check_public!(env, declared ++ callbacks, macros)
   end
 
   @doc false
@@ -200,17 +221,21 @@ defmodule DomainContract do
   end
 
   @doc false
-  def check_public!(env, allowed) do
-    extra = Module.definitions_in(env.module, :def) -- allowed
-
-    for {name, arity} = definition <- extra ++ Module.definitions_in(env.module, :defmacro) do
+  def check_public!(env, allowed, macros \\ []) do
+    for {kind, signatures} <- [{:def, allowed}, {:defmacro, macros}],
+        {name, arity} = definition <- Module.definitions_in(env.module, kind) -- signatures do
       {:v1, _, meta, _} = Module.get_definition(env.module, definition)
 
       unless reflection?(name, meta) do
-        fail!(
-          %{env | line: meta[:line] || env.line},
-          "declare #{inspect(env.module)}.#{name}/#{arity} with action/2"
-        )
+        mfa = Exception.format_mfa(env.module, name, arity)
+
+        message =
+          case kind do
+            :def -> "declare #{mfa} with action/2"
+            :defmacro -> "undeclared public macro #{mfa}"
+          end
+
+        fail!(%{env | line: meta[:line] || env.line}, message)
       end
     end
   end
